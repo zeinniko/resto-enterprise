@@ -1,13 +1,21 @@
+// resources/js/Pages/Items/Index.tsx
 import React, { useState } from 'react';
 import DashboardLayout from '@/Layouts/DashboardLayout';
 import ItemModal from './ItemModal';
 import { Head, router } from '@inertiajs/react';
-import {
-  Plus, Search, Boxes, Edit3, Trash2, Tag
-} from 'lucide-react';
+import { Plus, Boxes, Edit3, Trash2, Tag } from 'lucide-react';
+import DataTable, { ColumnDef, FilterConfig, PaginationMeta } from '@/Components/UI/DataTable';
 
-interface Category { id: number; name: string; }
-interface Unit { id: number; name: string; symbol: string; }
+interface Category {
+  id: number;
+  name: string;
+}
+
+interface Unit {
+  id: number;
+  name: string;
+  symbol: string;
+}
 
 interface Item {
   id: number;
@@ -24,38 +32,20 @@ interface Item {
 }
 
 interface Props {
-  items: {
-    data: Item[];
-    links: { url: string | null; label: string; active: boolean }[];
-    total: number;
-  };
+  items: PaginationMeta & { data: Item[] };
   categories: Category[];
   units: Unit[];
-  filters: { search?: string; category_id?: string };
+  filters?: Record<string, any>;
 }
 
 export default function ItemsIndex({
-  items = { data: [], links: [], total: 0 },
+  items,
   categories = [],
   units = [],
-  filters
+  filters = {},
 }: Props) {
-  const [search, setSearch] = useState(filters.search || '');
-  const [selectedCategory, setSelectedCategory] = useState(filters.category_id || '');
-
-  // Modal States
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<Item | null>(null);
-
-  const handleSearch = (e: React.FormEvent) => {
-    e.preventDefault();
-    router.get('/items', { search, category_id: selectedCategory }, { preserveState: true });
-  };
-
-  const handleCategoryChange = (catId: string) => {
-    setSelectedCategory(catId);
-    router.get('/items', { search, category_id: catId }, { preserveState: true });
-  };
 
   const handleCreateNew = () => {
     setEditingItem(null);
@@ -69,9 +59,114 @@ export default function ItemsIndex({
 
   const handleDelete = (item: Item) => {
     if (confirm(`Apakah Anda yakin ingin menghapus item "${item.name}"?`)) {
-      router.delete(`/items/${item.id}`);
+      router.delete(`/items/${item.id}`, { preserveScroll: true });
     }
   };
+
+  const columns: ColumnDef<Item>[] = [
+    {
+      header: 'Kode SKU',
+      accessorKey: 'sku',
+      sortable: true,
+      cell: (item) => <span className="font-mono font-semibold text-indigo-600">{item.sku}</span>,
+    },
+    {
+      header: 'Nama Item',
+      accessorKey: 'name',
+      sortable: true,
+      cell: (item) => <span className="font-medium text-slate-900">{item.name}</span>,
+    },
+    {
+      header: 'Kategori',
+      cell: (item) => (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-medium text-[11px]">
+          <Tag size={10} />
+          {item.category?.name || '-'}
+        </span>
+      ),
+    },
+    {
+      header: 'Satuan Utama',
+      cell: (item) => (
+        <span className="font-medium">
+          {item.primary_unit?.name} ({item.primary_unit?.symbol})
+        </span>
+      ),
+    },
+    {
+      header: 'Satuan Beli',
+      cell: (item) => (
+        <span className="text-slate-500">
+          {item.purchase_unit?.name} ({item.purchase_unit?.symbol})
+        </span>
+      ),
+    },
+    {
+      header: 'Masa Simpan',
+      accessorKey: 'shelf_life_days',
+      sortable: true,
+      cell: (item) =>
+        item.shelf_life_days > 0 ? `${item.shelf_life_days} Hari` : 'Tanpa Expired',
+    },
+    {
+      header: 'Status',
+      accessorKey: 'is_active',
+      sortable: true,
+      cell: (item) =>
+        item.is_active ? (
+          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-600 border border-emerald-200">
+            Aktif
+          </span>
+        ) : (
+          <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-50 text-rose-600 border border-rose-200">
+            Non-Aktif
+          </span>
+        ),
+    },
+    {
+      header: 'Aksi',
+      align: 'right',
+      cell: (item) => (
+        <div className="flex items-center justify-end gap-1">
+          <button
+            onClick={() => handleEdit(item)}
+            className="p-1.5 text-slate-400 hover:text-indigo-600 rounded-lg hover:bg-slate-100 transition-colors"
+            title="Edit"
+          >
+            <Edit3 size={15} />
+          </button>
+          <button
+            onClick={() => handleDelete(item)}
+            className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-slate-100 transition-colors"
+            title="Hapus"
+          >
+            <Trash2 size={15} />
+          </button>
+        </div>
+      ),
+    },
+  ];
+
+  const filterConfigs: FilterConfig[] = [
+    {
+      key: 'category_id',
+      label: 'Kategori',
+      options: categories.map((cat) => ({
+        label: cat.name,
+        value: String(cat.id),
+      })),
+    },
+    {
+      key: 'is_active',
+      label: 'Status',
+      options: [
+        { label: 'Aktif', value: '1' },
+        { label: 'Non-Aktif', value: '0' },
+      ],
+    },
+  ];
+
+  const listItems = Array.isArray(items?.data) ? items.data : [];
 
   return (
     <DashboardLayout>
@@ -94,128 +189,21 @@ export default function ItemsIndex({
         </button>
       </div>
 
-      {/* Filter & Search */}
-      <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm mb-6 flex flex-col sm:flex-row items-center justify-between gap-3">
-        <form onSubmit={handleSearch} className="relative w-full sm:w-80">
-          <input
-            type="text"
-            placeholder="Cari SKU atau nama barang..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:border-indigo-500 focus:bg-white transition-all"
-          />
-          <Search size={14} className="absolute left-3 top-3 text-slate-400" />
-        </form>
-
-        <div className="flex items-center gap-3 w-full sm:w-auto">
-          <div className="relative w-full sm:w-48">
-            <select
-              value={selectedCategory}
-              onChange={(e) => handleCategoryChange(e.target.value)}
-              className="w-full bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-xs text-slate-700 focus:outline-none focus:border-indigo-500 font-medium cursor-pointer"
-            >
-              <option value="">Semua Kategori</option>
-              {categories.map((cat) => (
-                <option key={cat.id} value={cat.id}>{cat.name}</option>
-              ))}
-            </select>
-          </div>
-        </div>
-      </div>
-
-      {/* Table */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="bg-slate-50/80 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase tracking-wider">
-                <th className="py-3.5 px-4">Kode SKU</th>
-                <th className="py-3.5 px-4">Nama Item</th>
-                <th className="py-3.5 px-4">Kategori</th>
-                <th className="py-3.5 px-4">Satuan Utama</th>
-                <th className="py-3.5 px-4">Satuan Beli</th>
-                <th className="py-3.5 px-4">Masa Simpan</th>
-                <th className="py-3.5 px-4">Status</th>
-                <th className="py-3.5 px-4 text-right">Aksi</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 text-xs text-slate-700">
-              {items.data.length > 0 ? (
-                items.data.map((item) => (
-                  <tr key={item.id} className="hover:bg-slate-50/60 transition-colors">
-                    <td className="py-3 px-4 font-mono font-semibold text-indigo-600">{item.sku}</td>
-                    <td className="py-3 px-4 font-medium text-slate-900">{item.name}</td>
-                    <td className="py-3 px-4">
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 text-slate-600 font-medium text-[11px]">
-                        <Tag size={10} />
-                        {item.category?.name || '-'}
-                      </span>
-                    </td>
-                    <td className="py-3 px-4 font-medium">{item.primary_unit?.name} ({item.primary_unit?.symbol})</td>
-                    <td className="py-3 px-4 text-slate-500">{item.purchase_unit?.name} ({item.purchase_unit?.symbol})</td>
-                    <td className="py-3 px-4">{item.shelf_life_days > 0 ? `${item.shelf_life_days} Hari` : 'Tanpa Expired'}</td>
-                    <td className="py-3 px-4">
-                      {item.is_active ? (
-                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-600 border border-emerald-200">
-                          Aktif
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-rose-50 text-rose-600 border border-rose-200">
-                          Non-Aktif
-                        </span>
-                      )}
-                    </td>
-                    <td className="py-3 px-4 text-right">
-                      <div className="flex items-center justify-end gap-2">
-                        <button
-                          onClick={() => handleEdit(item)}
-                          className="p-1 text-slate-400 hover:text-indigo-600 rounded hover:bg-slate-100"
-                        >
-                          <Edit3 size={15} />
-                        </button>
-                        <button
-                          onClick={() => handleDelete(item)}
-                          className="p-1 text-slate-400 hover:text-rose-600 rounded hover:bg-slate-100"
-                        >
-                          <Trash2 size={15} />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))
-              ) : (
-                <tr>
-                  <td colSpan={8} className="py-8 text-center text-slate-400">
-                    <Boxes size={32} className="mx-auto mb-2 opacity-50" />
-                    Belum ada data SKU Item. Silakan tambah data baru.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        {/* Pagination */}
-        <div className="px-4 py-3 border-t border-slate-200 bg-slate-50/50 flex items-center justify-between">
-          <p className="text-xs text-slate-500">
-            Total Data: <span className="font-semibold text-slate-700">{items.total}</span> SKU
-          </p>
-          <div className="flex gap-1">
-            {items.links?.map((link, idx) => (
-              <button
-                key={idx}
-                disabled={!link.url}
-                onClick={() => link.url && router.get(link.url)}
-                dangerouslySetInnerHTML={{ __html: link.label }}
-                className={`px-2.5 py-1 text-xs rounded transition-colors ${link.active
-                    ? 'bg-indigo-600 text-white font-medium'
-                    : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100 disabled:opacity-40'
-                  }`}
-              />
-            ))}
-          </div>
-        </div>
-      </div>
+      {/* Global DataTable */}
+      <DataTable<Item>
+        columns={columns}
+        data={listItems}
+        meta={items}
+        routeUrl="/items"
+        filters={filters}
+        filterConfigs={filterConfigs}
+        searchPlaceholder="Cari berdasarkan kode SKU atau nama barang..."
+        emptyIcon={<Boxes size={24} className="text-indigo-500" />}
+        emptyTitle="Belum ada data SKU Item"
+        emptyDescription="Tambahkan katalog bahan baku, setengah jadi, dan barang operasional terpusat."
+        emptyActionLabel="Tambah SKU Baru"
+        onEmptyAction={handleCreateNew}
+      />
 
       {/* Modal CRUD Component */}
       <ItemModal

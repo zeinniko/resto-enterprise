@@ -1,11 +1,25 @@
+// resources/js/Pages/Shifts/Index.tsx
 import React, { useState } from 'react';
 import DashboardLayout from '@/Layouts/DashboardLayout';
-import { Head, router, useForm } from '@inertiajs/react';
+import { Head, useForm } from '@inertiajs/react';
 import {
-  Plus, Clock, X, Lock, Eye, RotateCcw, AlertCircle, CheckCircle2
+  Plus,
+  Clock,
+  X,
+  Lock,
+  Eye,
+  AlertCircle,
+  CheckCircle2,
+  Wallet,
 } from 'lucide-react';
+import DataTable, { ColumnDef, FilterConfig, PaginationMeta } from '@/Components/UI/DataTable';
+import FormModal from '@/Components/UI/FormModal';
 
-interface Branch { id: number; name: string; code: string; }
+interface Branch {
+  id: number;
+  name: string;
+  code: string;
+}
 
 interface Shift {
   id: number;
@@ -26,15 +40,9 @@ interface Shift {
 }
 
 interface Props {
-  shifts: {
-    data: Shift[];
-    links: { url: string | null; label: string; active: boolean }[];
-    total: number;
-    from: number | null;
-    to: number | null;
-  };
-  branches: Branch[];
-  filters?: { branch_id?: string; status?: string };
+  shifts?: PaginationMeta & { data: Shift[] };
+  branches?: Branch[];
+  filters?: Record<string, any>;
 }
 
 const formatDateTime = (val?: string | null) => {
@@ -53,9 +61,11 @@ const formatRupiah = (val?: number | string | null) => {
   return `Rp ${Number(val).toLocaleString('id-ID')}`;
 };
 
-export default function ShiftsIndex({ shifts, branches = [], filters = {} }: Props) {
-  const [selectedBranch, setSelectedBranch] = useState(filters.branch_id || '');
-  const [selectedStatus, setSelectedStatus] = useState(filters.status || '');
+export default function ShiftsIndex({
+  shifts,
+  branches = [],
+  filters = {},
+}: Props) {
   const [isOpenModalOpen, setIsOpenModalOpen] = useState(false);
   const [closingShift, setClosingShift] = useState<Shift | null>(null);
   const [viewingShift, setViewingShift] = useState<Shift | null>(null);
@@ -70,23 +80,6 @@ export default function ShiftsIndex({ shifts, branches = [], filters = {} }: Pro
     ending_cash_actual: '' as number | string,
     notes: '',
   });
-
-  const applyFilters = (overrides?: { branch_id?: string; status?: string }) => {
-    router.get(
-      '/shifts',
-      {
-        branch_id: overrides?.branch_id ?? selectedBranch,
-        status: overrides?.status ?? selectedStatus,
-      },
-      { preserveState: true }
-    );
-  };
-
-  const resetFilters = () => {
-    setSelectedBranch('');
-    setSelectedStatus('');
-    router.get('/shifts', {}, { preserveState: true });
-  };
 
   const openNewShiftModal = () => {
     openShiftForm.clearErrors();
@@ -111,6 +104,7 @@ export default function ShiftsIndex({ shifts, branches = [], filters = {} }: Pro
   const handleOpenSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     openShiftForm.post('/shifts', {
+      preserveScroll: true,
       onSuccess: () => {
         setIsOpenModalOpen(false);
         openShiftForm.reset();
@@ -122,6 +116,7 @@ export default function ShiftsIndex({ shifts, branches = [], filters = {} }: Pro
     e.preventDefault();
     if (!closingShift) return;
     closeShiftForm.post(`/shifts/${closingShift.id}/close`, {
+      preserveScroll: true,
       onSuccess: () => {
         setClosingShift(null);
         closeShiftForm.reset();
@@ -135,6 +130,151 @@ export default function ShiftsIndex({ shifts, branches = [], filters = {} }: Pro
   const actualForClosing = Number(closeShiftForm.data.ending_cash_actual || 0);
   const liveVariance = actualForClosing - expectedForClosing;
 
+  const columns: ColumnDef<Shift>[] = [
+    {
+      header: 'Petugas & Cabang',
+      cell: (s) => (
+        <div>
+          <div className="font-bold text-slate-900">{s.user?.name || 'Kasir POS'}</div>
+          <div className="text-[11px] text-slate-500">{s.branch?.name || '-'}</div>
+        </div>
+      ),
+    },
+    {
+      header: 'Waktu Buka / Tutup',
+      accessorKey: 'opened_at',
+      sortable: true,
+      cell: (s) => (
+        <div className="text-slate-600 whitespace-nowrap">
+          <div className="inline-flex items-center gap-1">
+            <Clock size={11} className="text-emerald-600" />
+            <span>{formatDateTime(s.opened_at)}</span>
+          </div>
+          {s.closed_at && (
+            <div className="text-[11px] text-slate-400 mt-0.5">
+              Tutup: {formatDateTime(s.closed_at)}
+            </div>
+          )}
+        </div>
+      ),
+    },
+    {
+      header: 'Modal Awal',
+      accessorKey: 'starting_cash',
+      sortable: true,
+      align: 'right',
+      cell: (s) => <span className="font-mono">{formatRupiah(s.starting_cash)}</span>,
+    },
+    {
+      header: 'Kas Sistem',
+      align: 'right',
+      cell: (s) => {
+        const expectedDisplay =
+          s.status === 'CLOSED' ? s.ending_cash_expected : s.live_expected_cash;
+        return <span className="font-mono text-slate-600">{formatRupiah(expectedDisplay)}</span>;
+      },
+    },
+    {
+      header: 'Setoran Aktual',
+      accessorKey: 'ending_cash_actual',
+      sortable: true,
+      align: 'right',
+      cell: (s) => (
+        <span className="font-mono font-bold text-slate-900">
+          {formatRupiah(s.ending_cash_actual)}
+        </span>
+      ),
+    },
+    {
+      header: 'Selisih',
+      accessorKey: 'variance',
+      sortable: true,
+      align: 'right',
+      cell: (s) => {
+        const varianceNum = s.variance !== null ? Number(s.variance) : null;
+        if (varianceNum === null) {
+          return <span className="font-mono text-slate-400 font-normal">-</span>;
+        }
+        if (varianceNum === 0) {
+          return <span className="font-mono font-bold text-emerald-600">Rp 0 (Pas)</span>;
+        }
+        if (varianceNum > 0) {
+          return (
+            <span className="font-mono font-bold text-sky-600">
+              +{formatRupiah(varianceNum)}
+            </span>
+          );
+        }
+        return (
+          <span className="font-mono font-bold text-rose-600">
+            -{formatRupiah(Math.abs(varianceNum))}
+          </span>
+        );
+      },
+    },
+    {
+      header: 'Status',
+      accessorKey: 'status',
+      sortable: true,
+      cell: (s) => (
+        <span
+          className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold border ${
+            s.status === 'OPEN'
+              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+              : 'bg-slate-100 text-slate-600 border-slate-200'
+          }`}
+        >
+          {s.status}
+        </span>
+      ),
+    },
+    {
+      header: 'Aksi',
+      align: 'right',
+      cell: (s) => (
+        <div className="inline-flex items-center justify-end gap-1.5">
+          <button
+            onClick={() => setViewingShift(s)}
+            title="Detail Register"
+            className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded transition-colors"
+          >
+            <Eye size={14} />
+          </button>
+
+          {s.status === 'OPEN' && (
+            <button
+              onClick={() => openCloseShiftModal(s)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded text-[11px] font-bold transition-colors"
+            >
+              <Lock size={11} /> Tutup Shift
+            </button>
+          )}
+        </div>
+      ),
+    },
+  ];
+
+  const filterConfigs: FilterConfig[] = [
+    {
+      key: 'branch_id',
+      label: 'Cabang',
+      options: branches.map((b) => ({
+        label: `[${b.code}] ${b.name}`,
+        value: String(b.id),
+      })),
+    },
+    {
+      key: 'status',
+      label: 'Status Shift',
+      options: [
+        { label: 'OPEN (Aktif)', value: 'OPEN' },
+        { label: 'CLOSED (Selesai)', value: 'CLOSED' },
+      ],
+    },
+  ];
+
+  const listShifts = Array.isArray(shifts?.data) ? shifts.data : [];
+
   return (
     <DashboardLayout>
       <Head title="Shift Register Kasir" />
@@ -142,409 +282,211 @@ export default function ShiftsIndex({ shifts, branches = [], filters = {} }: Pro
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
         <div>
-          <h1 className="text-xl font-bold text-slate-900 tracking-tight">Shift Register Kasir POS</h1>
+          <h1 className="text-xl font-bold text-slate-900 tracking-tight">
+            Shift Register Kasir POS
+          </h1>
           <p className="text-xs text-slate-500 mt-1">
             Pembukaan kas awal (modal laci) dan penutupan rekonsiliasi setoran kasir harian.
           </p>
         </div>
         <button
           onClick={openNewShiftModal}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium rounded-lg shadow-sm transition-colors"
+          className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium rounded-lg shadow-sm shadow-indigo-200 transition-colors"
         >
           <Plus size={16} /> Buka Shift Kasir Baru
         </button>
       </div>
 
-      {/* Filter Bar */}
-      <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm mb-6 flex flex-wrap items-center gap-3">
-        <select
-          value={selectedBranch}
-          onChange={(e) => {
-            setSelectedBranch(e.target.value);
-            applyFilters({ branch_id: e.target.value });
-          }}
-          className="bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-xs font-medium"
-        >
-          <option value="">Semua Cabang</option>
-          {branches.map((b) => (
-            <option key={b.id} value={b.id}>
-              [{b.code}] {b.name}
-            </option>
-          ))}
-        </select>
-
-        <select
-          value={selectedStatus}
-          onChange={(e) => {
-            setSelectedStatus(e.target.value);
-            applyFilters({ status: e.target.value });
-          }}
-          className="bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-xs font-medium"
-        >
-          <option value="">Semua Status</option>
-          <option value="OPEN">OPEN (Aktif)</option>
-          <option value="CLOSED">CLOSED (Selesai)</option>
-        </select>
-
-        {(selectedBranch || selectedStatus) && (
-          <button
-            type="button"
-            onClick={resetFilters}
-            className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium text-slate-600 hover:text-rose-600 hover:bg-rose-50 rounded-lg border border-slate-200 transition-colors"
-          >
-            <RotateCcw size={12} /> Reset
-          </button>
-        )}
-      </div>
-
-      {/* Table */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead>
-              <tr className="bg-slate-50/80 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase">
-                <th className="py-3.5 px-4">Petugas & Cabang</th>
-                <th className="py-3.5 px-4">Waktu Buka / Tutup</th>
-                <th className="py-3.5 px-4 text-right">Modal Awal</th>
-                <th className="py-3.5 px-4 text-right">Kas Sistem</th>
-                <th className="py-3.5 px-4 text-right">Setoran Aktual</th>
-                <th className="py-3.5 px-4 text-right">Selisih</th>
-                <th className="py-3.5 px-4">Status</th>
-                <th className="py-3.5 px-4 text-right">Aksi</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 text-slate-700">
-              {shifts.data.length > 0 ? (
-                shifts.data.map((s) => {
-                  const varianceNum = s.variance !== null ? Number(s.variance) : null;
-                  const expectedDisplay =
-                    s.status === 'CLOSED' ? s.ending_cash_expected : s.live_expected_cash;
-
-                  return (
-                    <tr key={s.id} className="hover:bg-slate-50/60 transition-colors">
-                      <td className="py-3 px-4">
-                        <div className="font-bold text-slate-900">{s.user?.name || 'Kasir POS'}</div>
-                        <div className="text-[11px] text-slate-500">{s.branch?.name || '-'}</div>
-                      </td>
-
-                      <td className="py-3 px-4 text-slate-600 whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1">
-                          <Clock size={11} className="text-emerald-600" />
-                          <span>{formatDateTime(s.opened_at)}</span>
-                        </div>
-                        {s.closed_at && (
-                          <div className="text-[11px] text-slate-400 mt-0.5">
-                            Tutup: {formatDateTime(s.closed_at)}
-                          </div>
-                        )}
-                      </td>
-
-                      <td className="py-3 px-4 text-right font-mono">
-                        {formatRupiah(s.starting_cash)}
-                      </td>
-
-                      <td className="py-3 px-4 text-right font-mono text-slate-600">
-                        {formatRupiah(expectedDisplay)}
-                      </td>
-
-                      <td className="py-3 px-4 text-right font-mono font-bold text-slate-900">
-                        {formatRupiah(s.ending_cash_actual)}
-                      </td>
-
-                      <td className="py-3 px-4 text-right font-mono font-bold">
-                        {varianceNum === null ? (
-                          <span className="text-slate-400 font-normal">-</span>
-                        ) : varianceNum === 0 ? (
-                          <span className="text-emerald-600">Rp 0 (Pas)</span>
-                        ) : varianceNum > 0 ? (
-                          <span className="text-sky-600">+{formatRupiah(varianceNum)}</span>
-                        ) : (
-                          <span className="text-rose-600">-{formatRupiah(Math.abs(varianceNum))}</span>
-                        )}
-                      </td>
-
-                      <td className="py-3 px-4">
-                        <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold border ${
-                            s.status === 'OPEN'
-                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                              : 'bg-slate-100 text-slate-600 border-slate-200'
-                          }`}
-                        >
-                          {s.status}
-                        </span>
-                      </td>
-
-                      <td className="py-3 px-4 text-right">
-                        <div className="inline-flex items-center justify-end gap-1.5">
-                          <button
-                            onClick={() => setViewingShift(s)}
-                            title="Detail Register"
-                            className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded"
-                          >
-                            <Eye size={14} />
-                          </button>
-
-                          {s.status === 'OPEN' && (
-                            <button
-                              onClick={() => openCloseShiftModal(s)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded text-[11px] font-bold transition-colors"
-                            >
-                              <Lock size={11} /> Tutup Shift
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
-              ) : (
-                <tr>
-                  <td colSpan={8} className="py-10 text-center text-slate-400">
-                    Belum ada data register shift kasir.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        {/* Pagination */}
-        {shifts.links.length > 3 && (
-          <div className="px-4 py-3 border-t border-slate-200 bg-slate-50/50 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
-            <div>
-              Menampilkan <span className="font-semibold text-slate-700">{shifts.from ?? 0}</span> -{' '}
-              <span className="font-semibold text-slate-700">{shifts.to ?? 0}</span> dari{' '}
-              <span className="font-semibold text-slate-700">{shifts.total}</span> shift
-            </div>
-            <div className="flex flex-wrap gap-1">
-              {shifts.links.map((link, idx) => (
-                <button
-                  key={idx}
-                  disabled={!link.url}
-                  onClick={() => link.url && router.get(link.url, {}, { preserveState: true })}
-                  dangerouslySetInnerHTML={{ __html: link.label }}
-                  className={`px-2.5 py-1 rounded border text-[11px] font-medium transition-colors ${
-                    link.active
-                      ? 'bg-indigo-600 text-white border-indigo-600'
-                      : link.url
-                      ? 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                      : 'bg-slate-50 text-slate-300 border-slate-100 cursor-not-allowed'
-                  }`}
-                />
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
+      {/* Global DataTable */}
+      <DataTable<Shift>
+        columns={columns}
+        data={listShifts}
+        meta={shifts}
+        routeUrl="/shifts"
+        filters={filters}
+        filterConfigs={filterConfigs}
+        searchPlaceholder="Cari berdasarkan nama kasir, cabang, atau catatan shift..."
+        emptyIcon={<Wallet size={24} className="text-indigo-500" />}
+        emptyTitle="Belum ada data register shift kasir"
+        emptyDescription="Buka sesi shift baru sebelum kasir mulai menerima transaksi tunai maupun non-tunai di POS."
+        emptyActionLabel="Buka Shift Kasir Baru"
+        onEmptyAction={openNewShiftModal}
+      />
 
       {/* Modal Buka Shift */}
-      {isOpenModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm">
-          <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-200 flex justify-between items-center bg-slate-50/70">
-              <h2 className="text-sm font-bold text-slate-900">Buka Shift Kasir Baru</h2>
-              <button onClick={() => setIsOpenModalOpen(false)} className="text-slate-400 hover:text-slate-600">
-                <X size={18} />
-              </button>
-            </div>
-
-            <form onSubmit={handleOpenSubmit} className="p-6 space-y-4">
-              {(openShiftForm.errors as Record<string, string>).message && (
-                <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700 flex items-center gap-2">
-                  <AlertCircle size={14} className="shrink-0" />
-                  <span>{(openShiftForm.errors as Record<string, string>).message}</span>
-                </div>
-              )}
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Cabang *</label>
-                <select
-                  value={openShiftForm.data.branch_id}
-                  onChange={(e) => openShiftForm.setData('branch_id', e.target.value)}
-                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg"
-                >
-                  <option value="">Pilih Cabang</option>
-                  {branches.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      [{b.code}] {b.name}
-                    </option>
-                  ))}
-                </select>
-                {openShiftForm.errors.branch_id && (
-                  <p className="text-[11px] text-rose-600 mt-1">{openShiftForm.errors.branch_id}</p>
-                )}
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Modal Kas Awal Laci (Rp) *
-                </label>
-                <input
-                  type="number"
-                  min="0"
-                  step="1000"
-                  value={openShiftForm.data.starting_cash}
-                  onChange={(e) => openShiftForm.setData('starting_cash', e.target.value)}
-                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg font-mono font-bold text-indigo-600 text-right"
-                />
-                {openShiftForm.errors.starting_cash && (
-                  <p className="text-[11px] text-rose-600 mt-1">{openShiftForm.errors.starting_cash}</p>
-                )}
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Catatan Pembukaan (Opsional)
-                </label>
-                <input
-                  type="text"
-                  placeholder="misal: Shift Pagi - Laci Kasir 1"
-                  value={openShiftForm.data.notes}
-                  onChange={(e) => openShiftForm.setData('notes', e.target.value)}
-                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg"
-                />
-              </div>
-
-              <div className="pt-4 border-t border-slate-200 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIsOpenModalOpen(false)}
-                  className="px-4 py-2 border border-slate-300 rounded-lg text-xs font-medium text-slate-700"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={openShiftForm.processing}
-                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-medium disabled:opacity-50"
-                >
-                  {openShiftForm.processing ? 'Membuka...' : 'Buka Shift'}
-                </button>
-              </div>
-            </form>
+      <FormModal
+        isOpen={isOpenModalOpen}
+        onClose={() => setIsOpenModalOpen(false)}
+        title="Buka Shift Kasir Baru"
+        onSubmit={handleOpenSubmit}
+        processing={openShiftForm.processing}
+        submitLabel="Buka Shift"
+        maxWidth="md"
+      >
+        {(openShiftForm.errors as Record<string, string>).message && (
+          <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700 flex items-center gap-2">
+            <AlertCircle size={14} className="shrink-0" />
+            <span>{(openShiftForm.errors as Record<string, string>).message}</span>
           </div>
+        )}
+
+        <div>
+          <label className="block text-xs font-semibold text-slate-700 mb-1">Cabang *</label>
+          <select
+            value={openShiftForm.data.branch_id}
+            onChange={(e) => openShiftForm.setData('branch_id', e.target.value)}
+            className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-indigo-500"
+          >
+            <option value="">Pilih outlet cabang kasir bertugas</option>
+            {branches.map((b) => (
+              <option key={b.id} value={b.id}>
+                [{b.code}] {b.name}
+              </option>
+            ))}
+          </select>
+          {openShiftForm.errors.branch_id && (
+            <p className="text-[11px] text-rose-600 mt-1">{openShiftForm.errors.branch_id}</p>
+          )}
         </div>
-      )}
+
+        <div>
+          <label className="block text-xs font-semibold text-slate-700 mb-1">
+            Modal Kas Awal Laci (Rp) *
+          </label>
+          <input
+            type="number"
+            min="0"
+            step="1000"
+            placeholder="Nominal uang tunai awal di laci kasir"
+            value={openShiftForm.data.starting_cash}
+            onChange={(e) => openShiftForm.setData('starting_cash', e.target.value)}
+            className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg font-mono font-bold text-indigo-600 text-right focus:bg-white focus:outline-none focus:border-indigo-500"
+          />
+          {openShiftForm.errors.starting_cash && (
+            <p className="text-[11px] text-rose-600 mt-1">{openShiftForm.errors.starting_cash}</p>
+          )}
+        </div>
+
+        <div>
+          <label className="block text-xs font-semibold text-slate-700 mb-1">
+            Catatan Pembukaan (Opsional)
+          </label>
+          <input
+            type="text"
+            placeholder="Keterangan sesi shift atau nomor meja kasir"
+            value={openShiftForm.data.notes}
+            onChange={(e) => openShiftForm.setData('notes', e.target.value)}
+            className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-indigo-500"
+          />
+        </div>
+      </FormModal>
 
       {/* Modal Tutup Shift */}
-      {closingShift && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm">
-          <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-200 flex justify-between items-center bg-slate-50/70">
-              <div>
-                <h2 className="text-sm font-bold text-slate-900">Tutup Shift & Audit Setoran</h2>
-                <p className="text-[11px] text-slate-500 mt-0.5">
-                  {closingShift.user?.name} — {closingShift.branch?.name}
-                </p>
-              </div>
-              <button onClick={() => setClosingShift(null)} className="text-slate-400 hover:text-slate-600">
-                <X size={18} />
-              </button>
+      <FormModal
+        isOpen={Boolean(closingShift)}
+        onClose={() => setClosingShift(null)}
+        title="Tutup Shift & Audit Setoran"
+        onSubmit={handleCloseSubmit}
+        processing={closeShiftForm.processing}
+        submitLabel="Tutup Shift & Kunci Register"
+        maxWidth="md"
+      >
+        {closingShift && (
+          <>
+            <div className="text-xs text-slate-600 bg-indigo-50/60 border border-indigo-100 rounded-lg px-3.5 py-2">
+              Kasir: <strong className="text-slate-900">{closingShift.user?.name}</strong> —{' '}
+              <span>{closingShift.branch?.name}</span>
             </div>
 
-            <form onSubmit={handleCloseSubmit} className="p-6 space-y-4">
-              {(closeShiftForm.errors as Record<string, string>).message && (
-                <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
-                  {(closeShiftForm.errors as Record<string, string>).message}
-                </div>
+            {(closeShiftForm.errors as Record<string, string>).message && (
+              <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
+                {(closeShiftForm.errors as Record<string, string>).message}
+              </div>
+            )}
+
+            {/* Ringkasan Perhitungan Kas Sistem */}
+            <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-1.5 text-xs">
+              <div className="flex justify-between text-slate-600">
+                <span>Modal Kas Awal:</span>
+                <span className="font-mono font-semibold">
+                  {formatRupiah(closingShift.starting_cash)}
+                </span>
+              </div>
+              <div className="flex justify-between text-slate-600">
+                <span>Penjualan Tunai (CASH):</span>
+                <span className="font-mono font-semibold text-emerald-600">
+                  +{formatRupiah(closingShift.live_cash_sales ?? 0)}
+                </span>
+              </div>
+              <div className="flex justify-between text-slate-600">
+                <span>Mutasi Petty Cash:</span>
+                <span className="font-mono font-semibold">
+                  {Number(closingShift.live_petty_cash ?? 0) >= 0 ? '+' : ''}
+                  {formatRupiah(closingShift.live_petty_cash ?? 0)}
+                </span>
+              </div>
+              <div className="pt-1.5 border-t border-slate-200 flex justify-between font-bold text-slate-900">
+                <span>Ekspektasi Kas di Laci:</span>
+                <span className="font-mono text-indigo-600">
+                  {formatRupiah(expectedForClosing)}
+                </span>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Total Setoran Kas Fisik Aktual (Rp) *
+              </label>
+              <input
+                type="number"
+                min="0"
+                step="100"
+                placeholder="Total uang tunai fisik hasil hitung laci"
+                value={closeShiftForm.data.ending_cash_actual}
+                onChange={(e) => closeShiftForm.setData('ending_cash_actual', e.target.value)}
+                className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg font-mono font-bold text-slate-900 text-right focus:bg-white focus:outline-none focus:border-indigo-500"
+              />
+              {closeShiftForm.errors.ending_cash_actual && (
+                <p className="text-[11px] text-rose-600 mt-1">
+                  {closeShiftForm.errors.ending_cash_actual}
+                </p>
               )}
 
-              {/* Ringkasan Perhitungan Kas Sistem */}
-              <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-1.5 text-xs">
-                <div className="flex justify-between text-slate-600">
-                  <span>Modal Kas Awal:</span>
-                  <span className="font-mono font-semibold">{formatRupiah(closingShift.starting_cash)}</span>
-                </div>
-                <div className="flex justify-between text-slate-600">
-                  <span>Penjualan Tunai (CASH):</span>
-                  <span className="font-mono font-semibold text-emerald-600">
-                    +{formatRupiah(closingShift.live_cash_sales ?? 0)}
-                  </span>
-                </div>
-                <div className="flex justify-between text-slate-600">
-                  <span>Mutasi Petty Cash:</span>
-                  <span className="font-mono font-semibold">
-                    {Number(closingShift.live_petty_cash ?? 0) >= 0 ? '+' : ''}
-                    {formatRupiah(closingShift.live_petty_cash ?? 0)}
-                  </span>
-                </div>
-                <div className="pt-1.5 border-t border-slate-200 flex justify-between font-bold text-slate-900">
-                  <span>Ekspektasi Kas di Laci:</span>
-                  <span className="font-mono text-indigo-600">{formatRupiah(expectedForClosing)}</span>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Total Setoran Kas Fisik Aktual (Rp) *
-                </label>
-                <input
-                  type="number"
-                  min="0"
-                  step="100"
-                  value={closeShiftForm.data.ending_cash_actual}
-                  onChange={(e) => closeShiftForm.setData('ending_cash_actual', e.target.value)}
-                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg font-mono font-bold text-slate-900 text-right"
-                />
-                {closeShiftForm.errors.ending_cash_actual && (
-                  <p className="text-[11px] text-rose-600 mt-1">{closeShiftForm.errors.ending_cash_actual}</p>
-                )}
-
-                <div className="mt-2 flex items-center justify-between text-xs px-1">
-                  <span className="text-slate-500">Selisih Kas (Variance):</span>
-                  <span
-                    className={`font-mono font-bold ${
-                      liveVariance === 0
-                        ? 'text-emerald-600'
-                        : liveVariance > 0
-                        ? 'text-sky-600'
-                        : 'text-rose-600'
-                    }`}
-                  >
-                    {liveVariance === 0
-                      ? 'Rp 0 (Sesuai)'
+              <div className="mt-2 flex items-center justify-between text-xs px-1">
+                <span className="text-slate-500">Selisih Kas (Variance):</span>
+                <span
+                  className={`font-mono font-bold ${
+                    liveVariance === 0
+                      ? 'text-emerald-600'
                       : liveVariance > 0
-                      ? `+${formatRupiah(liveVariance)} (Lebih)`
-                      : `-${formatRupiah(Math.abs(liveVariance))} (Kurang)`}
-                  </span>
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">
-                  Catatan Audit Penutupan (Opsional)
-                </label>
-                <textarea
-                  rows={2}
-                  placeholder="Keterangan jika terdapat selisih kas..."
-                  value={closeShiftForm.data.notes}
-                  onChange={(e) => closeShiftForm.setData('notes', e.target.value)}
-                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg"
-                />
-              </div>
-
-              <div className="pt-4 border-t border-slate-200 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setClosingShift(null)}
-                  className="px-4 py-2 border border-slate-300 rounded-lg text-xs font-medium text-slate-700"
+                      ? 'text-sky-600'
+                      : 'text-rose-600'
+                  }`}
                 >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={closeShiftForm.processing}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-medium disabled:opacity-50"
-                >
-                  <CheckCircle2 size={14} />
-                  {closeShiftForm.processing ? 'Memproses...' : 'Tutup Shift & Kunci Register'}
-                </button>
+                  {liveVariance === 0
+                    ? 'Rp 0 (Sesuai)'
+                    : liveVariance > 0
+                    ? `+${formatRupiah(liveVariance)} (Lebih)`
+                    : `-${formatRupiah(Math.abs(liveVariance))} (Kurang)`}
+                </span>
               </div>
-            </form>
-          </div>
-        </div>
-      )}
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Catatan Audit Penutupan (Opsional)
+              </label>
+              <textarea
+                rows={2}
+                placeholder="Keterangan jika terdapat selisih kas atau uang pecah"
+                value={closeShiftForm.data.notes}
+                onChange={(e) => closeShiftForm.setData('notes', e.target.value)}
+                className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-indigo-500"
+              />
+            </div>
+          </>
+        )}
+      </FormModal>
 
       {/* Modal Detail Shift */}
       {viewingShift && (
@@ -552,7 +494,9 @@ export default function ShiftsIndex({ shifts, branches = [], filters = {} }: Pro
           <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden">
             <div className="px-6 py-4 border-b border-slate-200 flex justify-between items-center bg-slate-50/70">
               <div className="flex items-center gap-2">
-                <h2 className="text-sm font-bold text-slate-900">Detail Register Shift #{viewingShift.id}</h2>
+                <h2 className="text-sm font-bold text-slate-900">
+                  Detail Register Shift #{viewingShift.id}
+                </h2>
                 <span
                   className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
                     viewingShift.status === 'OPEN'
@@ -563,7 +507,10 @@ export default function ShiftsIndex({ shifts, branches = [], filters = {} }: Pro
                   {viewingShift.status}
                 </span>
               </div>
-              <button onClick={() => setViewingShift(null)} className="text-slate-400 hover:text-slate-600">
+              <button
+                onClick={() => setViewingShift(null)}
+                className="text-slate-400 hover:text-slate-600 transition-colors"
+              >
                 <X size={18} />
               </button>
             </div>
@@ -572,26 +519,36 @@ export default function ShiftsIndex({ shifts, branches = [], filters = {} }: Pro
               <div className="grid grid-cols-2 gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
                 <div>
                   <div className="text-[10px] font-bold text-slate-400 uppercase">Kasir</div>
-                  <div className="font-semibold text-slate-800 mt-0.5">{viewingShift.user?.name}</div>
+                  <div className="font-semibold text-slate-800 mt-0.5">
+                    {viewingShift.user?.name}
+                  </div>
                 </div>
                 <div>
                   <div className="text-[10px] font-bold text-slate-400 uppercase">Cabang</div>
-                  <div className="font-semibold text-slate-800 mt-0.5">{viewingShift.branch?.name}</div>
+                  <div className="font-semibold text-slate-800 mt-0.5">
+                    {viewingShift.branch?.name}
+                  </div>
                 </div>
                 <div>
                   <div className="text-[10px] font-bold text-slate-400 uppercase">Waktu Buka</div>
-                  <div className="font-medium text-slate-700 mt-0.5">{formatDateTime(viewingShift.opened_at)}</div>
+                  <div className="font-medium text-slate-700 mt-0.5">
+                    {formatDateTime(viewingShift.opened_at)}
+                  </div>
                 </div>
                 <div>
                   <div className="text-[10px] font-bold text-slate-400 uppercase">Waktu Tutup</div>
-                  <div className="font-medium text-slate-700 mt-0.5">{formatDateTime(viewingShift.closed_at)}</div>
+                  <div className="font-medium text-slate-700 mt-0.5">
+                    {formatDateTime(viewingShift.closed_at)}
+                  </div>
                 </div>
               </div>
 
               <div className="border border-slate-200 rounded-xl p-3.5 space-y-2">
                 <div className="flex justify-between">
                   <span className="text-slate-500">Modal Kas Awal:</span>
-                  <span className="font-mono font-semibold">{formatRupiah(viewingShift.starting_cash)}</span>
+                  <span className="font-mono font-semibold">
+                    {formatRupiah(viewingShift.starting_cash)}
+                  </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-500">Ekspektasi Kas Sistem:</span>
@@ -623,16 +580,30 @@ export default function ShiftsIndex({ shifts, branches = [], filters = {} }: Pro
 
               {viewingShift.notes && (
                 <div className="bg-amber-50/70 border border-amber-200 rounded-lg p-3 text-slate-700">
-                  <div className="text-[10px] font-bold text-amber-800 uppercase mb-0.5">Catatan</div>
+                  <div className="text-[10px] font-bold text-amber-800 uppercase mb-0.5">
+                    Catatan
+                  </div>
                   <div>{viewingShift.notes}</div>
                 </div>
               )}
             </div>
 
-            <div className="px-6 py-3.5 border-t border-slate-200 bg-slate-50/50 flex justify-end">
+            <div className="px-6 py-3.5 border-t border-slate-200 bg-slate-50/50 flex justify-end gap-2">
+              {viewingShift.status === 'OPEN' && (
+                <button
+                  onClick={() => {
+                    const target = viewingShift;
+                    setViewingShift(null);
+                    openCloseShiftModal(target);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-medium transition-colors"
+                >
+                  <CheckCircle2 size={13} /> Tutup Shift
+                </button>
+              )}
               <button
                 onClick={() => setViewingShift(null)}
-                className="px-4 py-1.5 border border-slate-300 bg-white rounded-lg text-xs font-medium text-slate-700"
+                className="px-4 py-1.5 border border-slate-300 bg-white hover:bg-slate-50 rounded-lg text-xs font-medium text-slate-700 transition-colors"
               >
                 Tutup
               </button>

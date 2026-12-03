@@ -1,9 +1,16 @@
+// resources/js/Pages/StockMovements/Index.tsx
 import React, { useState } from 'react';
 import DashboardLayout from '@/Layouts/DashboardLayout';
 import { Head, router } from '@inertiajs/react';
 import {
-  Search, ArrowRight, ArrowDownLeft, ArrowUpRight, RotateCcw, User
+  ArrowRight,
+  ArrowDownLeft,
+  ArrowUpRight,
+  User,
+  History,
+  Calendar,
 } from 'lucide-react';
+import DataTable, { ColumnDef, FilterConfig, PaginationMeta } from '@/Components/UI/DataTable';
 
 interface StockMovement {
   id: number;
@@ -30,21 +37,9 @@ interface StockMovement {
 }
 
 interface Props {
-  movements: {
-    data: StockMovement[];
-    links: { url: string | null; label: string; active: boolean }[];
-    total: number;
-    from: number | null;
-    to: number | null;
-  };
-  branches: { id: number; name: string; code: string }[];
-  filters: {
-    search?: string;
-    movement_type?: string;
-    branch_id?: string;
-    date_from?: string;
-    date_to?: string;
-  };
+  movements?: PaginationMeta & { data: StockMovement[] };
+  branches?: { id: number; name: string; code: string }[];
+  filters?: Record<string, any>;
 }
 
 const MOVEMENT_LABELS: Record<string, string> = {
@@ -72,37 +67,34 @@ const formatDateTime = (val: string) => {
 const formatQty = (val: number | string) =>
   Math.abs(Number(val || 0)).toLocaleString('id-ID', { maximumFractionDigits: 4 });
 
-export default function StockMovementsIndex({ movements, branches, filters }: Props) {
-  const [search, setSearch] = useState(filters.search || '');
-  const [selectedType, setSelectedType] = useState(filters.movement_type || '');
-  const [selectedBranch, setSelectedBranch] = useState(filters.branch_id || '');
+export default function StockMovementsIndex({
+  movements,
+  branches = [],
+  filters = {},
+}: Props) {
   const [dateFrom, setDateFrom] = useState(filters.date_from || '');
   const [dateTo, setDateTo] = useState(filters.date_to || '');
 
-  const applyFilters = (overrides?: Partial<Props['filters']>) => {
-    router.get(
-      '/stock-movements',
-      {
-        search: overrides?.search ?? search,
-        movement_type: overrides?.movement_type ?? selectedType,
-        branch_id: overrides?.branch_id ?? selectedBranch,
-        date_from: overrides?.date_from ?? dateFrom,
-        date_to: overrides?.date_to ?? dateTo,
-      },
-      { preserveState: true }
-    );
-  };
+  const applyDateRange = (newFrom: string, newTo: string) => {
+    const query: Record<string, any> = {
+      ...filters,
+      date_from: newFrom,
+      date_to: newTo,
+      page: 1,
+    };
 
-  const resetFilters = () => {
-    setSearch('');
-    setSelectedType('');
-    setSelectedBranch('');
-    setDateFrom('');
-    setDateTo('');
-    router.get('/stock-movements', {}, { preserveState: true });
-  };
+    Object.keys(query).forEach((k) => {
+      if (query[k] === '' || query[k] === null || query[k] === undefined) {
+        delete query[k];
+      }
+    });
 
-  const hasActiveFilters = Boolean(search || selectedType || selectedBranch || dateFrom || dateTo);
+    router.get('/stock-movements', query, {
+      preserveState: true,
+      preserveScroll: true,
+      replace: true,
+    });
+  };
 
   const isIncoming = (m: StockMovement) => {
     if (m.movement_type.startsWith('IN_')) return true;
@@ -114,237 +106,207 @@ export default function StockMovementsIndex({ movements, branches, filters }: Pr
     return false;
   };
 
+  const columns: ColumnDef<StockMovement>[] = [
+    {
+      header: 'Waktu & Cabang',
+      accessorKey: 'created_at',
+      sortable: true,
+      cell: (m) => (
+        <div className="whitespace-nowrap">
+          <div className="text-slate-700 font-medium">{formatDateTime(m.created_at)}</div>
+          <div className="text-[10px] text-slate-400 mt-0.5">{m.branch?.name || '-'}</div>
+        </div>
+      ),
+    },
+    {
+      header: 'Tipe & Referensi',
+      accessorKey: 'movement_type',
+      sortable: true,
+      cell: (m) => {
+        const incoming = isIncoming(m);
+        return (
+          <div>
+            <span
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border ${
+                incoming
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  : 'bg-rose-50 text-rose-700 border-rose-200'
+              }`}
+            >
+              {incoming ? <ArrowDownLeft size={11} /> : <ArrowUpRight size={11} />}
+              {MOVEMENT_LABELS[m.movement_type] || m.movement_type}
+            </span>
+            {m.reference_label && (
+              <div className="font-mono text-[10px] text-slate-500 mt-1">
+                {m.reference_short_type}:{' '}
+                <span className="font-semibold">{m.reference_label}</span>
+              </div>
+            )}
+          </div>
+        );
+      },
+    },
+    {
+      header: 'Item SKU',
+      cell: (m) => (
+        <div>
+          <div className="font-semibold text-slate-900">{m.item?.name || '-'}</div>
+          <div className="font-mono text-[10px] text-slate-400">{m.item?.sku || '-'}</div>
+        </div>
+      ),
+    },
+    {
+      header: 'No. Batch',
+      cell: (m) => (
+        <span className="font-mono text-indigo-600 font-medium">
+          {m.stock_batch?.batch_number || '-'}
+        </span>
+      ),
+    },
+    {
+      header: 'Alur Lokasi',
+      cell: (m) => (
+        <div className="inline-flex items-center gap-1.5 flex-wrap text-slate-600">
+          <span
+            className={m.from_location ? 'font-medium text-slate-800' : 'text-slate-400 italic'}
+          >
+            {m.from_location?.name || 'Eksternal'}
+          </span>
+          <ArrowRight size={12} className="text-slate-400 shrink-0" />
+          <span
+            className={m.to_location ? 'font-medium text-slate-800' : 'text-slate-400 italic'}
+          >
+            {m.to_location?.name || 'Eksternal'}
+          </span>
+        </div>
+      ),
+    },
+    {
+      header: 'Mutasi Qty',
+      accessorKey: 'qty',
+      sortable: true,
+      align: 'right',
+      cell: (m) => {
+        const incoming = isIncoming(m);
+        return (
+          <span
+            className={`font-mono font-bold whitespace-nowrap ${
+              incoming ? 'text-emerald-600' : 'text-rose-600'
+            }`}
+          >
+            {incoming ? '+' : '-'}
+            {formatQty(m.qty)} {m.unit?.symbol}
+          </span>
+        );
+      },
+    },
+    {
+      header: 'Operator',
+      cell: (m) => (
+        <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
+          <User size={11} className="text-slate-400" />
+          {m.creator?.name || 'System'}
+        </span>
+      ),
+    },
+  ];
+
+  const filterConfigs: FilterConfig[] = [
+    {
+      key: 'branch_id',
+      label: 'Cabang',
+      options: branches.map((b) => ({
+        label: `[${b.code}] ${b.name}`,
+        value: String(b.id),
+      })),
+    },
+    {
+      key: 'movement_type',
+      label: 'Jenis Pergerakan',
+      options: [
+        { label: 'Penerimaan PO (IN)', value: 'IN_PURCHASE' },
+        { label: 'Penjualan POS (OUT)', value: 'OUT_SALE' },
+        { label: 'Transfer Masuk (IN)', value: 'IN_TRANSFER' },
+        { label: 'Transfer Keluar (OUT)', value: 'OUT_TRANSFER' },
+        { label: 'Hasil Produksi (IN)', value: 'IN_PRODUCTION' },
+        { label: 'Bahan Produksi (OUT)', value: 'OUT_PRODUCTION' },
+        { label: 'Waste / Rusak (OUT)', value: 'WASTE' },
+        { label: 'Stock Opname (ADJ)', value: 'ADJUSTMENT' },
+      ],
+    },
+  ];
+
+  const listMovements = Array.isArray(movements?.data) ? movements.data : [];
+
   return (
     <DashboardLayout>
       <Head title="Pergerakan Stok Ledger" />
 
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+      {/* Header + Filter Rentang Tanggal */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 mb-6">
         <div>
           <h1 className="text-xl font-bold text-slate-900 tracking-tight">
             Pergerakan Stok (Audit Ledger)
           </h1>
           <p className="text-xs text-slate-500 mt-1">
-            Audit trail seluruh mutasi barang masuk, keluar, produksi, transfer, waste, dan penyesuaian opname.
+            Audit trail seluruh mutasi barang masuk, keluar, produksi, transfer, waste, dan
+            penyesuaian opname.
           </p>
         </div>
-      </div>
 
-      {/* Filter Bar */}
-      <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm mb-6 space-y-3">
-        <div className="flex flex-col lg:flex-row gap-3 justify-between">
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              applyFilters();
+        <div className="flex flex-wrap items-center gap-2 bg-white px-3 py-2 rounded-xl border border-slate-200 shadow-sm text-xs">
+          <Calendar size={14} className="text-slate-400 shrink-0" />
+          <span className="text-[11px] font-medium text-slate-500">Periode:</span>
+          <input
+            type="date"
+            value={dateFrom}
+            onChange={(e) => {
+              setDateFrom(e.target.value);
+              applyDateRange(e.target.value, dateTo);
             }}
-            className="relative w-full lg:w-80"
-          >
-            <input
-              type="text"
-              placeholder="Cari SKU, Nama Item, atau No. Batch..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs"
-            />
-            <Search size={14} className="absolute left-3 top-2.5 text-slate-400" />
-          </form>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            <select
-              value={selectedBranch}
-              onChange={(e) => {
-                setSelectedBranch(e.target.value);
-                applyFilters({ branch_id: e.target.value });
+            className="bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1 text-xs focus:bg-white focus:outline-none focus:border-indigo-500"
+            title="Dari Tanggal"
+          />
+          <span className="text-slate-400">s/d</span>
+          <input
+            type="date"
+            value={dateTo}
+            onChange={(e) => {
+              setDateTo(e.target.value);
+              applyDateRange(dateFrom, e.target.value);
+            }}
+            className="bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1 text-xs focus:bg-white focus:outline-none focus:border-indigo-500"
+            title="Sampai Tanggal"
+          />
+          {(dateFrom || dateTo) && (
+            <button
+              type="button"
+              onClick={() => {
+                setDateFrom('');
+                setDateTo('');
+                applyDateRange('', '');
               }}
-              className="bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-xs font-medium"
+              className="text-[11px] font-medium text-rose-600 hover:text-rose-700 px-1.5"
             >
-              <option value="">Semua Cabang</option>
-              {branches.map((b) => (
-                <option key={b.id} value={b.id}>
-                  [{b.code}] {b.name}
-                </option>
-              ))}
-            </select>
-
-            <select
-              value={selectedType}
-              onChange={(e) => {
-                setSelectedType(e.target.value);
-                applyFilters({ movement_type: e.target.value });
-              }}
-              className="bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-xs font-medium"
-            >
-              <option value="">Semua Jenis Pergerakan</option>
-              <option value="IN_PURCHASE">Penerimaan PO (IN)</option>
-              <option value="OUT_SALE">Penjualan POS (OUT)</option>
-              <option value="IN_TRANSFER">Transfer Masuk (IN)</option>
-              <option value="OUT_TRANSFER">Transfer Keluar (OUT)</option>
-              <option value="IN_PRODUCTION">Hasil Produksi (IN)</option>
-              <option value="OUT_PRODUCTION">Bahan Produksi (OUT)</option>
-              <option value="WASTE">Waste / Rusak (OUT)</option>
-              <option value="ADJUSTMENT">Stock Opname (ADJ)</option>
-            </select>
-
-            <div className="flex items-center gap-1.5 text-xs text-slate-500">
-              <input
-                type="date"
-                value={dateFrom}
-                onChange={(e) => {
-                  setDateFrom(e.target.value);
-                  applyFilters({ date_from: e.target.value });
-                }}
-                className="bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs"
-                title="Dari Tanggal"
-              />
-              <span>s/d</span>
-              <input
-                type="date"
-                value={dateTo}
-                onChange={(e) => {
-                  setDateTo(e.target.value);
-                  applyFilters({ date_to: e.target.value });
-                }}
-                className="bg-slate-50 border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs"
-                title="Sampai Tanggal"
-              />
-            </div>
-
-            {hasActiveFilters && (
-              <button
-                type="button"
-                onClick={resetFilters}
-                className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium text-slate-600 hover:text-rose-600 hover:bg-rose-50 rounded-lg border border-slate-200 transition-colors"
-              >
-                <RotateCcw size={12} /> Reset
-              </button>
-            )}
-          </div>
+              Reset Tgl
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Table */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="bg-slate-50/80 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase">
-                <th className="py-3.5 px-4">Waktu & Cabang</th>
-                <th className="py-3.5 px-4">Tipe & Referensi</th>
-                <th className="py-3.5 px-4">Item SKU</th>
-                <th className="py-3.5 px-4">No. Batch</th>
-                <th className="py-3.5 px-4">Alur Lokasi</th>
-                <th className="py-3.5 px-4 text-right">Mutasi Qty</th>
-                <th className="py-3.5 px-4">Operator</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 text-xs text-slate-700">
-              {movements.data.length > 0 ? (
-                movements.data.map((m) => {
-                  const incoming = isIncoming(m);
-                  return (
-                    <tr key={m.id} className="hover:bg-slate-50/60 transition-colors">
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        <div className="text-slate-700 font-medium">{formatDateTime(m.created_at)}</div>
-                        <div className="text-[10px] text-slate-400 mt-0.5">{m.branch?.name || '-'}</div>
-                      </td>
-
-                      <td className="py-3 px-4">
-                        <span
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold border ${
-                            incoming
-                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                              : 'bg-rose-50 text-rose-700 border-rose-200'
-                          }`}
-                        >
-                          {incoming ? <ArrowDownLeft size={11} /> : <ArrowUpRight size={11} />}
-                          {MOVEMENT_LABELS[m.movement_type] || m.movement_type}
-                        </span>
-                        {m.reference_label && (
-                          <div className="font-mono text-[10px] text-slate-500 mt-1">
-                            {m.reference_short_type}: <span className="font-semibold">{m.reference_label}</span>
-                          </div>
-                        )}
-                      </td>
-
-                      <td className="py-3 px-4">
-                        <div className="font-semibold text-slate-900">{m.item?.name || '-'}</div>
-                        <div className="font-mono text-[10px] text-slate-400">{m.item?.sku || '-'}</div>
-                      </td>
-
-                      <td className="py-3 px-4 font-mono text-indigo-600 font-medium">
-                        {m.stock_batch?.batch_number || '-'}
-                      </td>
-
-                      <td className="py-3 px-4 text-slate-600">
-                        <div className="inline-flex items-center gap-1.5 flex-wrap">
-                          <span className={m.from_location ? 'font-medium text-slate-800' : 'text-slate-400 italic'}>
-                            {m.from_location?.name || 'Eksternal'}
-                          </span>
-                          <ArrowRight size={12} className="text-slate-400 shrink-0" />
-                          <span className={m.to_location ? 'font-medium text-slate-800' : 'text-slate-400 italic'}>
-                            {m.to_location?.name || 'Eksternal'}
-                          </span>
-                        </div>
-                      </td>
-
-                      <td
-                        className={`py-3 px-4 font-mono font-bold text-right whitespace-nowrap ${
-                          incoming ? 'text-emerald-600' : 'text-rose-600'
-                        }`}
-                      >
-                        {incoming ? '+' : '-'}
-                        {formatQty(m.qty)} {m.unit?.symbol}
-                      </td>
-
-                      <td className="py-3 px-4 text-slate-500">
-                        <span className="inline-flex items-center gap-1 text-[11px]">
-                          <User size={11} className="text-slate-400" />
-                          {m.creator?.name || 'System'}
-                        </span>
-                      </td>
-                    </tr>
-                  );
-                })
-              ) : (
-                <tr>
-                  <td colSpan={7} className="py-10 text-center text-slate-400">
-                    Belum ada riwayat pergerakan stok sesuai filter.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        {/* Pagination */}
-        {movements.links.length > 3 && (
-          <div className="px-4 py-3 border-t border-slate-200 bg-slate-50/50 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
-            <div>
-              Menampilkan <span className="font-semibold text-slate-700">{movements.from ?? 0}</span> -{' '}
-              <span className="font-semibold text-slate-700">{movements.to ?? 0}</span> dari{' '}
-              <span className="font-semibold text-slate-700">{movements.total}</span> mutasi
-            </div>
-            <div className="flex flex-wrap gap-1">
-              {movements.links.map((link, idx) => (
-                <button
-                  key={idx}
-                  disabled={!link.url}
-                  onClick={() => link.url && router.get(link.url, {}, { preserveState: true })}
-                  dangerouslySetInnerHTML={{ __html: link.label }}
-                  className={`px-2.5 py-1 rounded border text-[11px] font-medium transition-colors ${
-                    link.active
-                      ? 'bg-indigo-600 text-white border-indigo-600'
-                      : link.url
-                      ? 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                      : 'bg-slate-50 text-slate-300 border-slate-100 cursor-not-allowed'
-                  }`}
-                />
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
+      {/* Global DataTable */}
+      <DataTable<StockMovement>
+        columns={columns}
+        data={listMovements}
+        meta={movements}
+        routeUrl="/stock-movements"
+        filters={filters}
+        filterConfigs={filterConfigs}
+        searchPlaceholder="Cari berdasarkan SKU, nama item, atau nomor batch..."
+        emptyIcon={<History size={24} className="text-indigo-500" />}
+        emptyTitle="Belum ada riwayat pergerakan stok"
+        emptyDescription="Seluruh catatan keluar-masuk stok dari PO, produksi, transfer, waste, dan opname akan tampil di sini."
+      />
     </DashboardLayout>
   );
 }

@@ -1,9 +1,21 @@
+// resources/js/Pages/GoodsReceipts/Index.tsx
 import React, { useState, useMemo } from 'react';
 import DashboardLayout from '@/Layouts/DashboardLayout';
-import { Head, router, useForm } from '@inertiajs/react';
+import { Head, useForm } from '@inertiajs/react';
 import {
-  Plus, Search, X, Eye, Trash2, FileText, Building2, Truck, Calendar, Warehouse, PackageCheck
+  Plus,
+  X,
+  Eye,
+  Trash2,
+  FileText,
+  Building2,
+  Truck,
+  Calendar,
+  Warehouse,
+  PackageCheck,
 } from 'lucide-react';
+import DataTable, { ColumnDef, FilterConfig, PaginationMeta } from '@/Components/UI/DataTable';
+import FormModal from '@/Components/UI/FormModal';
 
 interface StorageLocation {
   id: number;
@@ -82,16 +94,10 @@ interface GRFormItem {
 }
 
 interface Props {
-  goodsReceipts: {
-    data: GoodsReceipt[];
-    links: { url: string | null; label: string; active: boolean }[];
-    total: number;
-    from: number | null;
-    to: number | null;
-  };
-  approvedPOs: ApprovedPO[];
-  storageLocations: StorageLocation[];
-  filters: { search?: string };
+  goodsReceipts?: PaginationMeta & { data: GoodsReceipt[] };
+  approvedPOs?: ApprovedPO[];
+  storageLocations?: StorageLocation[];
+  filters?: Record<string, any>;
 }
 
 const formatDateOnly = (val?: string | null) => {
@@ -104,11 +110,10 @@ const formatRupiah = (val: number | string) =>
 
 export default function GoodsReceiptsIndex({
   goodsReceipts,
-  approvedPOs,
-  storageLocations,
-  filters,
+  approvedPOs = [],
+  storageLocations = [],
+  filters = {},
 }: Props) {
-  const [search, setSearch] = useState(filters.search || '');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [viewingGR, setViewingGR] = useState<GoodsReceipt | null>(null);
 
@@ -214,12 +219,83 @@ export default function GoodsReceiptsIndex({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     post('/goods-receipts', {
+      preserveScroll: true,
       onSuccess: () => {
         setIsModalOpen(false);
         reset();
       },
     });
   };
+
+  const columns: ColumnDef<GoodsReceipt>[] = [
+    {
+      header: 'No. Penerimaan (GR)',
+      accessorKey: 'receipt_number',
+      sortable: true,
+      cell: (gr) => (
+        <div className="font-mono font-bold text-indigo-600">
+          <button onClick={() => setViewingGR(gr)} className="hover:underline text-left">
+            {gr.receipt_number}
+          </button>
+          <div className="text-[10px] font-sans font-normal text-slate-400">
+            {gr.items?.length || 0} batch item
+          </div>
+        </div>
+      ),
+    },
+    {
+      header: 'Cabang',
+      cell: (gr) => <span className="font-semibold">{gr.branch?.name || '-'}</span>,
+    },
+    {
+      header: 'Referensi PO',
+      cell: (gr) => (
+        <span className="font-mono text-slate-700">{gr.purchase_order?.po_number || '-'}</span>
+      ),
+    },
+    {
+      header: 'Supplier',
+      cell: (gr) => <span>{gr.purchase_order?.supplier?.name || '-'}</span>,
+    },
+    {
+      header: 'Tgl Diterima',
+      accessorKey: 'received_date',
+      sortable: true,
+      cell: (gr) => <span>{formatDateOnly(gr.received_date)}</span>,
+    },
+    {
+      header: 'Catatan / Surat Jalan',
+      cell: (gr) => (
+        <span className="text-slate-500 max-w-xs truncate block">{gr.notes || '-'}</span>
+      ),
+    },
+    {
+      header: 'Aksi',
+      align: 'right',
+      cell: (gr) => (
+        <button
+          onClick={() => setViewingGR(gr)}
+          title="Lihat Detail Batch"
+          className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded transition-colors"
+        >
+          <Eye size={14} />
+        </button>
+      ),
+    },
+  ];
+
+  const filterConfigs: FilterConfig[] = [
+    {
+      key: 'purchase_order_id',
+      label: 'Referensi PO',
+      options: approvedPOs.map((po) => ({
+        label: `[${po.po_number}] ${po.supplier?.name || ''}`,
+        value: String(po.id),
+      })),
+    },
+  ];
+
+  const listGR = Array.isArray(goodsReceipts?.data) ? goodsReceipts.data : [];
 
   return (
     <DashboardLayout>
@@ -237,374 +313,286 @@ export default function GoodsReceiptsIndex({
         </div>
         <button
           onClick={openCreateModal}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-xs rounded-lg shadow-sm transition-colors"
+          className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-xs rounded-lg shadow-sm shadow-indigo-200 transition-colors"
         >
           <Plus size={16} /> Terima Barang (GR)
         </button>
       </div>
 
-      {/* Search */}
-      <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm mb-6">
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            router.get('/goods-receipts', { search }, { preserveState: true });
-          }}
-          className="relative w-full sm:w-80"
-        >
-          <input
-            type="text"
-            placeholder="Cari No. GR, No. PO, atau Supplier..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs"
-          />
-          <Search size={14} className="absolute left-3 top-2.5 text-slate-400" />
-        </form>
-      </div>
+      {/* Global DataTable */}
+      <DataTable<GoodsReceipt>
+        columns={columns}
+        data={listGR}
+        meta={goodsReceipts}
+        routeUrl="/goods-receipts"
+        filters={filters}
+        filterConfigs={filterConfigs}
+        searchPlaceholder="Cari berdasarkan No. GR, No. PO, atau nama supplier..."
+        emptyIcon={<PackageCheck size={24} className="text-indigo-500" />}
+        emptyTitle="Belum ada riwayat penerimaan barang"
+        emptyDescription="Catat penerimaan fisik bahan baku dari Purchase Order aktif ke lokasi penyimpanan cabang."
+        emptyActionLabel="Terima Barang (GR)"
+        onEmptyAction={openCreateModal}
+      />
 
-      {/* Table */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="bg-slate-50/80 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase">
-                <th className="py-3.5 px-4">No. Penerimaan (GR)</th>
-                <th className="py-3.5 px-4">Cabang</th>
-                <th className="py-3.5 px-4">Referensi PO</th>
-                <th className="py-3.5 px-4">Supplier</th>
-                <th className="py-3.5 px-4">Tgl Diterima</th>
-                <th className="py-3.5 px-4">Catatan / Surat Jalan</th>
-                <th className="py-3.5 px-4 text-right">Aksi</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 text-xs text-slate-700">
-              {goodsReceipts.data.length > 0 ? (
-                goodsReceipts.data.map((gr) => (
-                  <tr key={gr.id} className="hover:bg-slate-50/60 transition-colors">
-                    <td className="py-3 px-4 font-mono font-bold text-indigo-600">
-                      <button onClick={() => setViewingGR(gr)} className="hover:underline text-left">
-                        {gr.receipt_number}
-                      </button>
-                      <div className="text-[10px] font-sans font-normal text-slate-400">
-                        {gr.items?.length || 0} batch item
-                      </div>
-                    </td>
-                    <td className="py-3 px-4 font-semibold">{gr.branch?.name}</td>
-                    <td className="py-3 px-4 font-mono text-slate-700">
-                      {gr.purchase_order?.po_number || '-'}
-                    </td>
-                    <td className="py-3 px-4">{gr.purchase_order?.supplier?.name || '-'}</td>
-                    <td className="py-3 px-4">{formatDateOnly(gr.received_date)}</td>
-                    <td className="py-3 px-4 text-slate-500 max-w-xs truncate">
-                      {gr.notes || '-'}
-                    </td>
-                    <td className="py-3 px-4 text-right">
-                      <button
-                        onClick={() => setViewingGR(gr)}
-                        title="Lihat Detail Batch"
-                        className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded"
-                      >
-                        <Eye size={14} />
-                      </button>
-                    </td>
-                  </tr>
-                ))
-              ) : (
-                <tr>
-                  <td colSpan={7} className="py-10 text-center text-slate-400">
-                    Belum ada riwayat penerimaan barang.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
+      {/* Modal Create GR */}
+      <FormModal
+        isOpen={isModalOpen}
+        onClose={() => setIsModalOpen(false)}
+        title="Proses Penerimaan Barang (Goods Receipt)"
+        onSubmit={handleSubmit}
+        processing={processing}
+        submitLabel="Proses Penerimaan & Stok FEFO"
+        maxWidth="3xl"
+      >
+        {(errors as Record<string, string>).message && (
+          <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
+            {(errors as Record<string, string>).message}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Pilih PO Aktif *
+            </label>
+            <select
+              value={data.purchase_order_id}
+              onChange={(e) => handlePOSelect(e.target.value)}
+              className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-indigo-500"
+            >
+              <option value="">Pilih dokumen PO yang diterima</option>
+              {approvedPOs.map((p) => (
+                <option key={p.id} value={p.id}>
+                  [{p.po_number}] {p.supplier?.name} ({p.status})
+                </option>
+              ))}
+            </select>
+            {errors.purchase_order_id && (
+              <p className="text-[11px] text-rose-600 mt-1">{errors.purchase_order_id}</p>
+            )}
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              No. Dokumen GR *
+            </label>
+            <input
+              type="text"
+              value={data.receipt_number}
+              onChange={(e) => setData('receipt_number', e.target.value.toUpperCase())}
+              placeholder="Masukkan nomor dokumen penerimaan barang"
+              className="w-full px-3 py-2 text-xs font-mono uppercase bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-indigo-500"
+            />
+            {errors.receipt_number && (
+              <p className="text-[11px] text-rose-600 mt-1">{errors.receipt_number}</p>
+            )}
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Tgl Penerimaan *
+            </label>
+            <input
+              type="date"
+              value={data.received_date}
+              onChange={(e) => setData('received_date', e.target.value)}
+              className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-indigo-500"
+            />
+            {errors.received_date && (
+              <p className="text-[11px] text-rose-600 mt-1">{errors.received_date}</p>
+            )}
+          </div>
         </div>
 
-        {/* Pagination */}
-        {goodsReceipts.links.length > 3 && (
-          <div className="px-4 py-3 border-t border-slate-200 bg-slate-50/50 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
-            <div>
-              Menampilkan <span className="font-semibold text-slate-700">{goodsReceipts.from ?? 0}</span> -{' '}
-              <span className="font-semibold text-slate-700">{goodsReceipts.to ?? 0}</span> dari{' '}
-              <span className="font-semibold text-slate-700">{goodsReceipts.total}</span> GR
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              No. Surat Jalan Supplier / Catatan
+            </label>
+            <input
+              type="text"
+              placeholder="Masukkan nomor surat jalan pemasok atau catatan kondisi barang"
+              value={data.notes}
+              onChange={(e) => setData('notes', e.target.value)}
+              className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-indigo-500"
+            />
+          </div>
+
+          {selectedPO && (
+            <div className="bg-indigo-50/60 border border-indigo-100 rounded-lg px-3.5 py-2 flex items-center justify-between text-xs">
+              <div>
+                <span className="text-slate-500">Cabang Penerima:</span>
+                <div className="font-bold text-indigo-800">{selectedPO.branch?.name}</div>
+              </div>
+              <div className="text-right">
+                <span className="text-slate-500">Supplier:</span>
+                <div className="font-semibold text-slate-800">{selectedPO.supplier?.name}</div>
+              </div>
             </div>
-            <div className="flex flex-wrap gap-1">
-              {goodsReceipts.links.map((link, idx) => (
-                <button
-                  key={idx}
-                  disabled={!link.url}
-                  onClick={() => link.url && router.get(link.url, {}, { preserveState: true })}
-                  dangerouslySetInnerHTML={{ __html: link.label }}
-                  className={`px-2.5 py-1 rounded border text-[11px] font-medium transition-colors ${
-                    link.active
-                      ? 'bg-indigo-600 text-white border-indigo-600'
-                      : link.url
-                      ? 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                      : 'bg-slate-50 text-slate-300 border-slate-100 cursor-not-allowed'
-                  }`}
-                />
-              ))}
+          )}
+        </div>
+
+        {/* Items Receiving Details */}
+        {data.items.length > 0 && (
+          <div className="space-y-3 pt-2">
+            <div className="flex items-center justify-between">
+              <label className="text-xs font-bold text-slate-800">
+                Verifikasi Item & Input Batch FEFO
+              </label>
+              <span className="text-[11px] text-slate-400">
+                Hapus baris jika item belum dikirim pada pengiriman ini (Parsial)
+              </span>
+            </div>
+
+            {data.items.map((row, idx) => (
+              <div
+                key={`${row.item_id}-${idx}`}
+                className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-2.5"
+              >
+                <div className="flex items-center justify-between">
+                  <div className="text-xs font-bold text-indigo-700">
+                    <span className="font-mono text-[11px] text-slate-400 mr-1.5">
+                      [{row.item_sku}]
+                    </span>
+                    {row.item_name}
+                  </div>
+                  <div className="flex items-center gap-3 text-[11px]">
+                    <span className="text-slate-500">
+                      Sisa PO:{' '}
+                      <strong className="text-slate-800">
+                        {row.qty_remaining} {row.unit_symbol}
+                      </strong>
+                    </span>
+                    {data.items.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => removeItemRow(idx)}
+                        title="Tidak diterima di GR ini"
+                        className="text-slate-400 hover:text-rose-600 transition-colors"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                      Qty Diterima ({row.unit_symbol}) *
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      placeholder="Jumlah diterima"
+                      value={row.qty_received}
+                      onChange={(e) => updateItemField(idx, 'qty_received', e.target.value)}
+                      className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg font-mono text-right focus:outline-none focus:border-indigo-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                      Harga Beli Aktual *
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      placeholder="Harga beli satuan"
+                      value={row.unit_cost}
+                      onChange={(e) => updateItemField(idx, 'unit_cost', e.target.value)}
+                      className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg font-mono text-right focus:outline-none focus:border-indigo-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                      Lokasi Simpan *
+                    </label>
+                    <select
+                      value={row.storage_location_id}
+                      onChange={(e) => updateItemField(idx, 'storage_location_id', e.target.value)}
+                      className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-500"
+                    >
+                      <option value="">Pilih lokasi penyimpanan</option>
+                      {availableLocations.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                      No. Batch FEFO *
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Nomor batch stok"
+                      value={row.batch_number}
+                      onChange={(e) => updateItemField(idx, 'batch_number', e.target.value)}
+                      className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg font-mono focus:outline-none focus:border-indigo-500"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
+                      Tgl Expired (FEFO)
+                    </label>
+                    <input
+                      type="date"
+                      value={row.exp_date}
+                      onChange={(e) => updateItemField(idx, 'exp_date', e.target.value)}
+                      className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-500"
+                    />
+                  </div>
+                </div>
+              </div>
+            ))}
+
+            <div className="flex items-center justify-between bg-emerald-50/70 border border-emerald-200 rounded-lg px-4 py-3">
+              <span className="text-xs font-semibold text-slate-700">
+                Total Nilai Stok Masuk (GR)
+              </span>
+              <span className="text-sm font-mono font-bold text-emerald-700">
+                {formatRupiah(totalReceiptValue)}
+              </span>
             </div>
           </div>
         )}
-      </div>
-
-      {/* Modal Create GR */}
-      {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm">
-          <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-4xl overflow-hidden max-h-[92vh] flex flex-col">
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50/70">
-              <h2 className="text-sm font-bold text-slate-900">Proses Penerimaan Barang (Goods Receipt)</h2>
-              <button onClick={() => setIsModalOpen(false)} className="text-slate-400 hover:text-slate-600">
-                <X size={18} />
-              </button>
-            </div>
-
-            <form onSubmit={handleSubmit} className="p-6 overflow-y-auto space-y-4 flex-1">
-              {(errors as Record<string, string>).message && (
-                <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
-                  {(errors as Record<string, string>).message}
-                </div>
-              )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Pilih PO Aktif *</label>
-                  <select
-                    value={data.purchase_order_id}
-                    onChange={(e) => handlePOSelect(e.target.value)}
-                    className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg"
-                  >
-                    <option value="">Pilih PO (ORDERED / PARTIAL)</option>
-                    {approvedPOs.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        [{p.po_number}] {p.supplier?.name} ({p.status})
-                      </option>
-                    ))}
-                  </select>
-                  {errors.purchase_order_id && (
-                    <p className="text-[11px] text-rose-600 mt-1">{errors.purchase_order_id}</p>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">No. Dokumen GR *</label>
-                  <input
-                    type="text"
-                    value={data.receipt_number}
-                    onChange={(e) => setData('receipt_number', e.target.value)}
-                    className="w-full px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-300 rounded-lg"
-                  />
-                  {errors.receipt_number && (
-                    <p className="text-[11px] text-rose-600 mt-1">{errors.receipt_number}</p>
-                  )}
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Tgl Penerimaan *</label>
-                  <input
-                    type="date"
-                    value={data.received_date}
-                    onChange={(e) => setData('received_date', e.target.value)}
-                    className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg"
-                  />
-                  {errors.received_date && (
-                    <p className="text-[11px] text-rose-600 mt-1">{errors.received_date}</p>
-                  )}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    No. Surat Jalan Supplier / Catatan
-                  </label>
-                  <input
-                    type="text"
-                    placeholder="Contoh: SJ-SUP-0921 / Kondisi segel aman"
-                    value={data.notes}
-                    onChange={(e) => setData('notes', e.target.value)}
-                    className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg"
-                  />
-                </div>
-                {selectedPO && (
-                  <div className="bg-indigo-50/60 border border-indigo-100 rounded-lg px-3.5 py-2 flex items-center justify-between text-xs">
-                    <div>
-                      <span className="text-slate-500">Cabang Penerima:</span>
-                      <div className="font-bold text-indigo-800">{selectedPO.branch?.name}</div>
-                    </div>
-                    <div className="text-right">
-                      <span className="text-slate-500">Supplier:</span>
-                      <div className="font-semibold text-slate-800">{selectedPO.supplier?.name}</div>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Items Receiving Details */}
-              {data.items.length > 0 && (
-                <div className="space-y-3 pt-2">
-                  <div className="flex items-center justify-between">
-                    <label className="text-xs font-bold text-slate-800">
-                      Verifikasi Item & Input Batch FEFO
-                    </label>
-                    <span className="text-[11px] text-slate-400">
-                      Hapus baris jika item belum dikirim pada pengiriman ini (Parsial)
-                    </span>
-                  </div>
-
-                  {data.items.map((row, idx) => (
-                    <div
-                      key={`${row.item_id}-${idx}`}
-                      className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-2.5"
-                    >
-                      <div className="flex items-center justify-between">
-                        <div className="text-xs font-bold text-indigo-700">
-                          <span className="font-mono text-[11px] text-slate-400 mr-1.5">[{row.item_sku}]</span>
-                          {row.item_name}
-                        </div>
-                        <div className="flex items-center gap-3 text-[11px]">
-                          <span className="text-slate-500">
-                            Sisa PO: <strong className="text-slate-800">{row.qty_remaining} {row.unit_symbol}</strong>
-                          </span>
-                          {data.items.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() => removeItemRow(idx)}
-                              title="Tidak diterima di GR ini"
-                              className="text-slate-400 hover:text-rose-600"
-                            >
-                              <Trash2 size={14} />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
-                        <div>
-                          <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
-                            Qty Diterima ({row.unit_symbol}) *
-                          </label>
-                          <input
-                            type="number"
-                            step="0.01"
-                            min="0.01"
-                            value={row.qty_received}
-                            onChange={(e) => updateItemField(idx, 'qty_received', e.target.value)}
-                            className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg font-mono text-right"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
-                            Harga Beli Aktual *
-                          </label>
-                          <input
-                            type="number"
-                            min="0"
-                            value={row.unit_cost}
-                            onChange={(e) => updateItemField(idx, 'unit_cost', e.target.value)}
-                            className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg font-mono text-right"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
-                            Lokasi Simpan *
-                          </label>
-                          <select
-                            value={row.storage_location_id}
-                            onChange={(e) => updateItemField(idx, 'storage_location_id', e.target.value)}
-                            className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
-                          >
-                            {availableLocations.map((s) => (
-                              <option key={s.id} value={s.id}>
-                                {s.name}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-
-                        <div>
-                          <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
-                            No. Batch FEFO *
-                          </label>
-                          <input
-                            type="text"
-                            value={row.batch_number}
-                            onChange={(e) => updateItemField(idx, 'batch_number', e.target.value)}
-                            className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg font-mono"
-                          />
-                        </div>
-
-                        <div>
-                          <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
-                            Tgl Expired (FEFO)
-                          </label>
-                          <input
-                            type="date"
-                            value={row.exp_date}
-                            onChange={(e) => updateItemField(idx, 'exp_date', e.target.value)}
-                            className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-
-                  <div className="flex items-center justify-between bg-emerald-50/70 border border-emerald-200 rounded-lg px-4 py-3">
-                    <span className="text-xs font-semibold text-slate-700">Total Nilai Stok Masuk (GR)</span>
-                    <span className="text-sm font-mono font-bold text-emerald-700">
-                      {formatRupiah(totalReceiptValue)}
-                    </span>
-                  </div>
-                </div>
-              )}
-
-              <div className="pt-4 border-t border-slate-200 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIsModalOpen(false)}
-                  className="px-4 py-2 border border-slate-300 rounded-lg text-xs font-medium text-slate-700"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={processing || data.items.length === 0}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-medium disabled:opacity-50"
-                >
-                  <PackageCheck size={15} />
-                  {processing ? 'Memproses...' : 'Proses Penerimaan & Stok FEFO'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      </FormModal>
 
       {/* Modal Detail GR */}
       {viewingGR && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm">
           <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-3xl overflow-hidden max-h-[90vh] flex flex-col">
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50/70">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50/70 shrink-0">
               <div className="flex items-center gap-2">
                 <FileText size={16} className="text-indigo-600" />
-                <h2 className="text-sm font-bold text-slate-900 font-mono">{viewingGR.receipt_number}</h2>
+                <h2 className="text-sm font-bold text-slate-900 font-mono">
+                  {viewingGR.receipt_number}
+                </h2>
               </div>
-              <button onClick={() => setViewingGR(null)} className="text-slate-400 hover:text-slate-600">
+              <button
+                onClick={() => setViewingGR(null)}
+                className="text-slate-400 hover:text-slate-600 transition-colors"
+              >
                 <X size={18} />
               </button>
             </div>
 
-            <div className="p-6 overflow-y-auto space-y-5 text-xs">
+            <div className="p-6 overflow-y-auto space-y-5 text-xs flex-1">
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 p-4 rounded-xl border border-slate-200">
                 <div>
                   <div className="text-[10px] font-bold text-slate-400 uppercase flex items-center gap-1">
                     <Building2 size={11} /> Cabang
                   </div>
-                  <div className="font-semibold text-slate-800 mt-0.5">{viewingGR.branch?.name}</div>
+                  <div className="font-semibold text-slate-800 mt-0.5">
+                    {viewingGR.branch?.name}
+                  </div>
                 </div>
                 <div>
                   <div className="text-[10px] font-bold text-slate-400 uppercase flex items-center gap-1">
@@ -654,7 +642,9 @@ export default function GoodsReceiptsIndex({
                       <tr key={item.id}>
                         <td className="py-2.5 px-3">
                           <div className="font-medium text-slate-800">{item.item?.name}</div>
-                          <div className="font-mono text-[10px] text-slate-400">{item.item?.sku}</div>
+                          <div className="font-mono text-[10px] text-slate-400">
+                            {item.item?.sku}
+                          </div>
                         </td>
                         <td className="py-2.5 px-3">
                           <span className="inline-flex items-center gap-1 text-slate-600">
@@ -662,7 +652,9 @@ export default function GoodsReceiptsIndex({
                           </span>
                         </td>
                         <td className="py-2.5 px-3 font-mono text-[11px]">
-                          <div className="font-semibold text-slate-700">{item.batch_number || '-'}</div>
+                          <div className="font-semibold text-slate-700">
+                            {item.batch_number || '-'}
+                          </div>
                           <div className="text-[10px] text-slate-400">
                             Exp: {formatDateOnly(item.exp_date)}
                           </div>
@@ -680,13 +672,16 @@ export default function GoodsReceiptsIndex({
               </div>
             </div>
 
-            <div className="px-6 py-3.5 border-t border-slate-200 bg-slate-50/50 flex justify-between items-center">
+            <div className="px-6 py-3.5 border-t border-slate-200 bg-slate-50/50 flex justify-between items-center shrink-0">
               <div className="text-[11px] text-slate-400">
-                Diterima oleh: <span className="font-medium text-slate-600">{viewingGR.receiver?.name || 'System'}</span>
+                Diterima oleh:{' '}
+                <span className="font-medium text-slate-600">
+                  {viewingGR.receiver?.name || 'System'}
+                </span>
               </div>
               <button
                 onClick={() => setViewingGR(null)}
-                className="px-4 py-1.5 border border-slate-300 bg-white rounded-lg text-xs font-medium text-slate-700"
+                className="px-4 py-1.5 border border-slate-300 bg-white hover:bg-slate-50 rounded-lg text-xs font-medium text-slate-700 transition-colors"
               >
                 Tutup
               </button>

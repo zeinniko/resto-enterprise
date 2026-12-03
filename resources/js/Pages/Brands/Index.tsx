@@ -1,7 +1,9 @@
+// resources/js/Pages/Brands/Index.tsx
 import React, { useState } from 'react';
 import DashboardLayout from '@/Layouts/DashboardLayout';
 import { Head, router, useForm } from '@inertiajs/react';
 import { Plus, Edit3, Trash2, X, Award, Image as ImageIcon } from 'lucide-react';
+import DataTable, { ColumnDef, FilterConfig, PaginationMeta } from '@/Components/UI/DataTable';
 
 interface Brand {
   id: number;
@@ -12,10 +14,11 @@ interface Brand {
 }
 
 interface Props {
-  brands?: { data: Brand[] };
+  brands?: PaginationMeta & { data: Brand[] };
+  filters?: Record<string, any>;
 }
 
-export default function BrandsIndex({ brands = { data: [] } }: Props) {
+export default function BrandsIndex({ brands, filters = {} }: Props) {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingBrand, setEditingBrand] = useState<Brand | null>(null);
 
@@ -46,6 +49,7 @@ export default function BrandsIndex({ brands = { data: [] } }: Props) {
     e.preventDefault();
     if (editingBrand) {
       put(`/brands/${editingBrand.id}`, {
+        preserveScroll: true,
         onSuccess: () => {
           setIsModalOpen(false);
           reset();
@@ -53,6 +57,7 @@ export default function BrandsIndex({ brands = { data: [] } }: Props) {
       });
     } else {
       post('/brands', {
+        preserveScroll: true,
         onSuccess: () => {
           setIsModalOpen(false);
           reset();
@@ -63,9 +68,90 @@ export default function BrandsIndex({ brands = { data: [] } }: Props) {
 
   const handleDelete = (brand: Brand) => {
     if (confirm(`Hapus brand "${brand.name}"?`)) {
-      router.delete(`/brands/${brand.id}`);
+      router.delete(`/brands/${brand.id}`, { preserveScroll: true });
     }
   };
+
+  const columns: ColumnDef<Brand>[] = [
+    {
+      header: 'Kode',
+      accessorKey: 'code',
+      sortable: true,
+      cell: (b) => <span className="font-mono font-bold text-indigo-600">{b.code}</span>,
+    },
+    {
+      header: 'Nama Brand',
+      accessorKey: 'name',
+      sortable: true,
+      cell: (b) => (
+        <div className="font-bold text-slate-900 flex items-center gap-2">
+          <Award size={15} className="text-indigo-600 shrink-0" />
+          <span>{b.name}</span>
+        </div>
+      ),
+    },
+    {
+      header: 'Logo Path / URL',
+      accessorKey: 'logo_path',
+      cell: (b) =>
+        b.logo_path ? (
+          <span className="flex items-center gap-1 text-slate-600 font-mono text-[11px]">
+            <ImageIcon size={13} className="text-slate-400 shrink-0" /> {b.logo_path}
+          </span>
+        ) : (
+          <span className="text-slate-400 italic text-[11px]">Tanpa Logo</span>
+        ),
+    },
+    {
+      header: 'Status',
+      accessorKey: 'is_active',
+      sortable: true,
+      cell: (b) => (
+        <span
+          className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+            b.is_active
+              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+              : 'bg-rose-50 text-rose-700 border-rose-200'
+          }`}
+        >
+          {b.is_active ? 'Aktif' : 'Non-Aktif'}
+        </span>
+      ),
+    },
+    {
+      header: 'Aksi',
+      align: 'right',
+      cell: (b) => (
+        <div className="space-x-1">
+          <button
+            onClick={() => handleOpenModal(b)}
+            className="p-1.5 text-slate-400 hover:text-indigo-600 rounded-lg hover:bg-slate-100 transition-colors"
+            title="Edit"
+          >
+            <Edit3 size={15} />
+          </button>
+          <button
+            onClick={() => handleDelete(b)}
+            className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-slate-100 transition-colors"
+            title="Hapus"
+          >
+            <Trash2 size={15} />
+          </button>
+        </div>
+      ),
+    },
+  ];
+
+  const filterConfigs: FilterConfig[] = [
+    {
+      key: 'is_active',
+      label: 'Status',
+      options: [
+        { label: 'Aktif', value: '1' },
+        { label: 'Non-Aktif', value: '0' },
+      ],
+    },
+  ];
 
   const listBrands = Array.isArray(brands?.data) ? brands.data : [];
 
@@ -76,7 +162,9 @@ export default function BrandsIndex({ brands = { data: [] } }: Props) {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
         <div>
           <h1 className="text-xl font-bold text-slate-900 tracking-tight">Master Brand / Merk</h1>
-          <p className="text-xs text-slate-500 mt-1">Kelola lini merek usaha kuliner di bawah induk perusahaan.</p>
+          <p className="text-xs text-slate-500 mt-1">
+            Kelola lini merek usaha kuliner di bawah induk perusahaan.
+          </p>
         </div>
         <button
           onClick={() => handleOpenModal(null)}
@@ -86,61 +174,20 @@ export default function BrandsIndex({ brands = { data: [] } }: Props) {
         </button>
       </div>
 
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        <table className="w-full text-left border-collapse text-xs">
-          <thead>
-            <tr className="bg-slate-50 border-b font-bold text-slate-500 uppercase">
-              <th className="py-3.5 px-4">Kode</th>
-              <th className="py-3.5 px-4">Nama Brand</th>
-              <th className="py-3.5 px-4">Logo Path / URL</th>
-              <th className="py-3.5 px-4">Status</th>
-              <th className="py-3.5 px-4 text-right">Aksi</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100 text-slate-700">
-            {listBrands.length > 0 ? (
-              listBrands.map((b) => (
-                <tr key={b.id} className="hover:bg-slate-50/60 transition-colors">
-                  <td className="py-3 px-4 font-mono font-bold text-indigo-600">{b.code}</td>
-                  <td className="py-3 px-4 font-bold text-slate-900 flex items-center gap-2">
-                    <Award size={15} className="text-indigo-600" /> {b.name}
-                  </td>
-                  <td className="py-3 px-4 text-slate-500 font-mono text-[11px]">
-                    {b.logo_path ? (
-                      <span className="flex items-center gap-1 text-slate-600">
-                        <ImageIcon size={13} className="text-slate-400" /> {b.logo_path}
-                      </span>
-                    ) : (
-                      <span className="text-slate-400 italic">Tanpa Logo</span>
-                    )}
-                  </td>
-                  <td className="py-3 px-4">
-                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
-                      b.is_active ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-rose-50 text-rose-700 border-rose-200'
-                    }`}>
-                      {b.is_active ? 'Aktif' : 'Non-Aktif'}
-                    </span>
-                  </td>
-                  <td className="py-3 px-4 text-right space-x-1">
-                    <button onClick={() => handleOpenModal(b)} className="p-1.5 text-slate-400 hover:text-indigo-600 rounded-lg hover:bg-slate-100">
-                      <Edit3 size={15} />
-                    </button>
-                    <button onClick={() => handleDelete(b)} className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-slate-100">
-                      <Trash2 size={15} />
-                    </button>
-                  </td>
-                </tr>
-              ))
-            ) : (
-              <tr>
-                <td colSpan={5} className="py-8 text-center text-slate-400">
-                  Belum ada data brand. Silakan tambah data baru.
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
+      <DataTable<Brand>
+        columns={columns}
+        data={listBrands}
+        meta={brands}
+        routeUrl="/brands"
+        filters={filters}
+        filterConfigs={filterConfigs}
+        searchPlaceholder="Cari kode atau nama brand..."
+        emptyIcon={<Award size={24} className="text-indigo-500" />}
+        emptyTitle="Belum ada data brand"
+        emptyDescription="Silakan tambah data brand baru untuk mulai mengelola lini merek usaha kuliner."
+        emptyActionLabel="Tambah Brand"
+        onEmptyAction={() => handleOpenModal(null)}
+      />
 
       {isModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm">

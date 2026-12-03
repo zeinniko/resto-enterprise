@@ -13,12 +13,23 @@ class BranchUserController extends Controller
 {
     public function index(Request $request)
     {
+        $allowedSorts = ['name', 'email', 'created_at'];
+        $sortBy = in_array($request->sort_by, $allowedSorts) ? $request->sort_by : 'created_at';
+        $sortDir = $request->sort_dir === 'asc' ? 'asc' : 'desc';
+
         $users = User::with(['branchUser.branch'])
-            ->when($request->search, function ($q) use ($request) {
-                $q->where('name', 'like', "%{$request->search}%")
-                  ->orWhere('email', 'like', "%{$request->search}%");
+            ->when($request->search, function ($query, $search) {
+                $query->where(function ($q) use ($search) {
+                    $q->where('name', 'like', "%{$search}%")
+                      ->orWhere('email', 'like', "%{$search}%");
+                });
             })
-            ->latest()
+            ->when($request->branch_id, function ($query, $branchId) {
+                $query->whereHas('branchUser', function ($q) use ($branchId) {
+                    $q->where('branch_id', $branchId);
+                });
+            })
+            ->orderBy($sortBy, $sortDir)
             ->paginate(10)
             ->withQueryString();
 
@@ -30,7 +41,7 @@ class BranchUserController extends Controller
         return Inertia::render('BranchUsers/Index', [
             'users' => $users,
             'branches' => $branches,
-            'filters' => $request->only(['search']),
+            'filters' => $request->only(['search', 'branch_id', 'sort_by', 'sort_dir']),
         ]);
     }
 
@@ -41,7 +52,6 @@ class BranchUserController extends Controller
             'role' => 'nullable|string',
         ]);
 
-        // 1. Simpan/update ke tabel penugasan branch_users
         BranchUser::updateOrCreate(
             ['user_id' => $user->id],
             [
@@ -50,7 +60,6 @@ class BranchUserController extends Controller
             ]
         );
 
-        // 2. Jika kolom branch_id ada pada tabel users, perbarui juga
         if (Schema::hasColumn('users', 'branch_id')) {
             $user->update(['branch_id' => $validated['branch_id']]);
         }

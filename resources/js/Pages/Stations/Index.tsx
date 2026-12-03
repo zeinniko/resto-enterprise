@@ -1,7 +1,10 @@
+// resources/js/Pages/Stations/Index.tsx
 import React, { useState } from 'react';
 import DashboardLayout from '@/Layouts/DashboardLayout';
 import { Head, router, useForm } from '@inertiajs/react';
-import { Plus, Search, Printer, Edit3, Trash2, X, Save, Layers } from 'lucide-react';
+import { Plus, Printer, Edit3, Trash2 } from 'lucide-react';
+import DataTable, { ColumnDef, FilterConfig, PaginationMeta } from '@/Components/UI/DataTable';
+import FormModal from '@/Components/UI/FormModal';
 
 interface StationItem {
   id: number;
@@ -19,17 +22,16 @@ interface Branch {
 }
 
 interface Props {
-  stations?: { data: StationItem[]; total: number };
+  stations?: PaginationMeta & { data: StationItem[] };
   branches?: Branch[];
-  filters?: { search?: string };
+  filters?: Record<string, any>;
 }
 
-export default function StationsIndex({ 
-  stations = { data: [], total: 0 }, 
-  branches = [], 
-  filters = {} 
+export default function StationsIndex({
+  stations,
+  branches = [],
+  filters = {},
 }: Props) {
-  const [search, setSearch] = useState(filters.search || '');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingStation, setEditingStation] = useState<StationItem | null>(null);
 
@@ -40,20 +42,15 @@ export default function StationsIndex({
     is_active: true,
   });
 
-  const handleSearch = (e: React.FormEvent) => {
-    e.preventDefault();
-    router.get('/stations', { search }, { preserveState: true });
-  };
-
   const handleOpenModal = (station: StationItem | null = null) => {
     clearErrors();
     setEditingStation(station);
     if (station) {
-      setData({ 
-        branch_id: String(station.branch_id), 
-        name: station.name, 
-        printer_ip: station.printer_ip || '', 
-        is_active: Boolean(station.is_active) 
+      setData({
+        branch_id: String(station.branch_id),
+        name: station.name,
+        printer_ip: station.printer_ip || '',
+        is_active: Boolean(station.is_active),
       });
     } else {
       reset();
@@ -64,17 +61,114 @@ export default function StationsIndex({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (editingStation) {
-      put(`/stations/${editingStation.id}`, { onSuccess: () => setIsModalOpen(false) });
+      put(`/stations/${editingStation.id}`, {
+        preserveScroll: true,
+        onSuccess: () => {
+          setIsModalOpen(false);
+          reset();
+        },
+      });
     } else {
-      post('/stations', { onSuccess: () => setIsModalOpen(false) });
+      post('/stations', {
+        preserveScroll: true,
+        onSuccess: () => {
+          setIsModalOpen(false);
+          reset();
+        },
+      });
     }
   };
 
   const handleDelete = (station: StationItem) => {
     if (confirm(`Hapus station "${station.name}"?`)) {
-      router.delete(`/stations/${station.id}`);
+      router.delete(`/stations/${station.id}`, { preserveScroll: true });
     }
   };
+
+  const columns: ColumnDef<StationItem>[] = [
+    {
+      header: 'Nama Station Dapur',
+      accessorKey: 'name',
+      sortable: true,
+      cell: (s) => <span className="font-bold text-slate-900">{s.name}</span>,
+    },
+    {
+      header: 'Cabang',
+      cell: (s) => (
+        <span className="font-semibold text-slate-800">
+          {s.branch ? `[${s.branch.code}] ${s.branch.name}` : '-'}
+        </span>
+      ),
+    },
+    {
+      header: 'IP Thermal Printer LAN',
+      accessorKey: 'printer_ip',
+      sortable: true,
+      cell: (s) => (
+        <span className="font-mono text-indigo-600 inline-flex items-center gap-1.5">
+          <Printer size={13} className="text-slate-400 shrink-0" />
+          {s.printer_ip || <span className="text-slate-400 font-sans">Tanpa Printer Direct</span>}
+        </span>
+      ),
+    },
+    {
+      header: 'Status',
+      accessorKey: 'is_active',
+      sortable: true,
+      cell: (s) => (
+        <span
+          className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold border ${
+            s.is_active
+              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+              : 'bg-rose-50 text-rose-700 border-rose-200'
+          }`}
+        >
+          {s.is_active ? 'Aktif' : 'Non-Aktif'}
+        </span>
+      ),
+    },
+    {
+      header: 'Aksi',
+      align: 'right',
+      cell: (s) => (
+        <div className="inline-flex items-center justify-end gap-1">
+          <button
+            onClick={() => handleOpenModal(s)}
+            title="Edit Station"
+            className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded transition-colors"
+          >
+            <Edit3 size={15} />
+          </button>
+          <button
+            onClick={() => handleDelete(s)}
+            title="Hapus Station"
+            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded transition-colors"
+          >
+            <Trash2 size={15} />
+          </button>
+        </div>
+      ),
+    },
+  ];
+
+  const filterConfigs: FilterConfig[] = [
+    {
+      key: 'branch_id',
+      label: 'Cabang',
+      options: branches.map((b) => ({
+        label: `[${b.code}] ${b.name}`,
+        value: String(b.id),
+      })),
+    },
+    {
+      key: 'is_active',
+      label: 'Status',
+      options: [
+        { label: 'Aktif', value: '1' },
+        { label: 'Non-Aktif', value: '0' },
+      ],
+    },
+  ];
 
   const stationsList = Array.isArray(stations?.data) ? stations.data : [];
 
@@ -85,170 +179,112 @@ export default function StationsIndex({
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
         <div>
-          <h1 className="text-xl font-bold text-slate-900 tracking-tight">Station Dapur & Thermal Printer</h1>
+          <h1 className="text-xl font-bold text-slate-900 tracking-tight">
+            Station Dapur & Thermal Printer
+          </h1>
           <p className="text-xs text-slate-500 mt-1">
             Routing order cetak tiket otomatis per divisi dapur (Bar, Hot Kitchen, Cold Kitchen).
           </p>
         </div>
-        <button 
-          onClick={() => handleOpenModal(null)} 
-          className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs rounded-lg shadow-sm"
+        <button
+          onClick={() => handleOpenModal(null)}
+          className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs rounded-lg shadow-sm shadow-indigo-200 transition-colors"
         >
           <Plus size={16} /> Tambah Station
         </button>
       </div>
 
-      {/* Search Bar */}
-      <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm mb-6">
-        <form onSubmit={handleSearch} className="relative w-full sm:w-80">
-          <input
-            type="text"
-            placeholder="Cari nama station..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs focus:bg-white focus:outline-none focus:border-indigo-500"
-          />
-          <Search size={14} className="absolute left-3 top-3 text-slate-400" />
-        </form>
-      </div>
-
-      {/* Table List */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        <table className="w-full text-left border-collapse text-xs">
-          <thead>
-            <tr className="bg-slate-50 border-b font-bold text-slate-500 uppercase">
-              <th className="py-3.5 px-4">Nama Station Dapur</th>
-              <th className="py-3.5 px-4">Cabang</th>
-              <th className="py-3.5 px-4">IP Thermal Printer LAN</th>
-              <th className="py-3.5 px-4">Status</th>
-              <th className="py-3.5 px-4 text-right">Aksi</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y text-slate-700">
-            {stationsList.length > 0 ? (
-              stationsList.map((s) => (
-                <tr key={s.id} className="hover:bg-slate-50/60">
-                  <td className="py-3 px-4 font-bold text-slate-900">{s.name}</td>
-                  <td className="py-3 px-4 font-semibold text-slate-800">
-                    [{s.branch?.code}] {s.branch?.name}
-                  </td>
-                  <td className="py-3 px-4 font-mono text-indigo-600">
-                    <Printer size={13} className="inline mr-1 text-slate-400" />
-                    {s.printer_ip || 'Tanpa Printer Direct'}
-                  </td>
-                  <td className="py-3 px-4">
-                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${s.is_active ? 'bg-emerald-50 text-emerald-600 border border-emerald-200' : 'bg-rose-50 text-rose-600 border border-rose-200'}`}>
-                      {s.is_active ? 'Aktif' : 'Non-Aktif'}
-                    </span>
-                  </td>
-                  <td className="py-3 px-4 text-right space-x-1">
-                    <button onClick={() => handleOpenModal(s)} className="p-1 text-slate-400 hover:text-indigo-600 rounded hover:bg-slate-100">
-                      <Edit3 size={15} />
-                    </button>
-                    <button onClick={() => handleDelete(s)} className="p-1 text-slate-400 hover:text-rose-600 rounded hover:bg-slate-100">
-                      <Trash2 size={15} />
-                    </button>
-                  </td>
-                </tr>
-              ))
-            ) : (
-              <tr>
-                <td colSpan={5} className="py-8 text-center text-slate-400">
-                  <Layers size={32} className="mx-auto mb-2 opacity-50" />
-                  Belum ada station dapur terdaftar.
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
+      {/* Global DataTable */}
+      <DataTable<StationItem>
+        columns={columns}
+        data={stationsList}
+        meta={stations}
+        routeUrl="/stations"
+        filters={filters}
+        filterConfigs={filterConfigs}
+        searchPlaceholder="Cari berdasarkan nama station atau IP printer..."
+        emptyIcon={<Printer size={24} className="text-indigo-500" />}
+        emptyTitle="Belum ada station dapur terdaftar"
+        emptyDescription="Tambahkan divisi dapur dan IP thermal printer untuk routing cetak order otomatis dari POS & KDS."
+        emptyActionLabel="Tambah Station"
+        onEmptyAction={() => handleOpenModal(null)}
+      />
 
       {/* Modal Form CRUD */}
-      {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm">
-          <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-200 flex justify-between items-center bg-slate-50">
-              <h2 className="text-sm font-bold text-slate-900">
-                {editingStation ? 'Edit Station Dapur' : 'Tambah Station Dapur Baru'}
-              </h2>
-              <button onClick={() => setIsModalOpen(false)} className="text-slate-400 hover:text-slate-600">
-                <X size={18} />
-              </button>
-            </div>
-
-            <form onSubmit={handleSubmit} className="p-6 space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Cabang *</label>
-                <select 
-                  value={data.branch_id} 
-                  onChange={(e) => setData('branch_id', e.target.value)} 
-                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-indigo-500 font-medium"
-                >
-                  <option value="">Pilih Cabang</option>
-                  {branches.map(b => (
-                    <option key={b.id} value={b.id}>[{b.code}] {b.name}</option>
-                  ))}
-                </select>
-                {errors.branch_id && <p className="text-[10px] text-rose-600 mt-1">{errors.branch_id}</p>}
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Nama Station Dapur *</label>
-                <input 
-                  type="text" 
-                  value={data.name} 
-                  onChange={(e) => setData('name', e.target.value)} 
-                  placeholder="misal: Kitchen Hot / Bar & Beverage" 
-                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-indigo-500" 
-                />
-                {errors.name && <p className="text-[10px] text-rose-600 mt-1">{errors.name}</p>}
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">IP Address Thermal Printer LAN (Opsional)</label>
-                <input 
-                  type="text" 
-                  value={data.printer_ip} 
-                  onChange={(e) => setData('printer_ip', e.target.value)} 
-                  placeholder="192.168.1.200" 
-                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg font-mono focus:bg-white focus:outline-none focus:border-indigo-500" 
-                />
-                {errors.printer_ip && <p className="text-[10px] text-rose-600 mt-1">{errors.printer_ip}</p>}
-              </div>
-
-              <div className="flex items-center gap-2 pt-1">
-                <input
-                  type="checkbox"
-                  id="st_is_active"
-                  checked={data.is_active}
-                  onChange={(e) => setData('is_active', e.target.checked)}
-                  className="rounded border-slate-300 text-indigo-600 h-4 w-4"
-                />
-                <label htmlFor="st_is_active" className="text-xs font-medium text-slate-700 cursor-pointer">
-                  Status Station Aktif
-                </label>
-              </div>
-
-              <div className="pt-4 border-t border-slate-200 flex justify-end gap-2">
-                <button 
-                  type="button" 
-                  onClick={() => setIsModalOpen(false)} 
-                  className="px-4 py-2 border border-slate-300 text-slate-700 rounded-lg text-xs font-medium hover:bg-slate-50"
-                >
-                  Batal
-                </button>
-                <button 
-                  type="submit" 
-                  disabled={processing} 
-                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-medium shadow-sm"
-                >
-                  <Save size={14} /> Simpan Station
-                </button>
-              </div>
-            </form>
-          </div>
+      <FormModal
+        isOpen={isModalOpen}
+        onClose={() => setIsModalOpen(false)}
+        title={editingStation ? 'Edit Station Dapur' : 'Tambah Station Dapur Baru'}
+        onSubmit={handleSubmit}
+        processing={processing}
+        submitLabel={editingStation ? 'Simpan Perubahan' : 'Simpan Station'}
+        maxWidth="md"
+      >
+        <div>
+          <label className="block text-xs font-semibold text-slate-700 mb-1">Cabang *</label>
+          <select
+            value={data.branch_id}
+            onChange={(e) => setData('branch_id', e.target.value)}
+            className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-indigo-500 font-medium"
+          >
+            <option value="">Pilih cabang lokasi station dapur</option>
+            {branches.map((b) => (
+              <option key={b.id} value={b.id}>
+                [{b.code}] {b.name}
+              </option>
+            ))}
+          </select>
+          {errors.branch_id && (
+            <p className="text-[11px] text-rose-600 mt-1">{errors.branch_id}</p>
+          )}
         </div>
-      )}
+
+        <div>
+          <label className="block text-xs font-semibold text-slate-700 mb-1">
+            Nama Station Dapur *
+          </label>
+          <input
+            type="text"
+            value={data.name}
+            onChange={(e) => setData('name', e.target.value)}
+            placeholder="Masukkan nama divisi dapur atau bar"
+            className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-indigo-500"
+          />
+          {errors.name && <p className="text-[11px] text-rose-600 mt-1">{errors.name}</p>}
+        </div>
+
+        <div>
+          <label className="block text-xs font-semibold text-slate-700 mb-1">
+            IP Address Thermal Printer LAN (Opsional)
+          </label>
+          <input
+            type="text"
+            value={data.printer_ip}
+            onChange={(e) => setData('printer_ip', e.target.value)}
+            placeholder="Masukkan IP lokal printer jaringan"
+            className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg font-mono focus:bg-white focus:outline-none focus:border-indigo-500"
+          />
+          {errors.printer_ip && (
+            <p className="text-[11px] text-rose-600 mt-1">{errors.printer_ip}</p>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 pt-1">
+          <input
+            type="checkbox"
+            id="st_is_active"
+            checked={data.is_active}
+            onChange={(e) => setData('is_active', e.target.checked)}
+            className="rounded border-slate-300 text-indigo-600 h-4 w-4"
+          />
+          <label
+            htmlFor="st_is_active"
+            className="text-xs font-medium text-slate-700 cursor-pointer select-none"
+          >
+            Status Station Aktif
+          </label>
+        </div>
+      </FormModal>
     </DashboardLayout>
   );
 }

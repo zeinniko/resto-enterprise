@@ -1,12 +1,29 @@
+// resources/js/Pages/AccountsPayable/Index.tsx
 import React, { useState } from 'react';
 import DashboardLayout from '@/Layouts/DashboardLayout';
-import { Head, router, useForm } from '@inertiajs/react';
+import { Head, useForm } from '@inertiajs/react';
 import {
-  CreditCard, X, Search, RotateCcw, Eye, AlertTriangle, CheckCircle2, Clock, FileText
+  CreditCard,
+  X,
+  Eye,
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  FileText,
 } from 'lucide-react';
+import DataTable, { ColumnDef, FilterConfig, PaginationMeta } from '@/Components/UI/DataTable';
+import FormModal from '@/Components/UI/FormModal';
 
-interface Branch { id: number; name: string; code: string; }
-interface CashAccount { id: number; code: string; name: string; }
+interface Branch {
+  id: number;
+  name: string;
+  code: string;
+}
+interface CashAccount {
+  id: number;
+  code: string;
+  name: string;
+}
 
 interface JournalEntry {
   id: number;
@@ -38,21 +55,15 @@ interface AccountsPayable {
 }
 
 interface Props {
-  payables: {
-    data: AccountsPayable[];
-    links: { url: string | null; label: string; active: boolean }[];
-    total: number;
-    from: number | null;
-    to: number | null;
-  };
-  cashAccounts: CashAccount[];
+  payables?: PaginationMeta & { data: AccountsPayable[] };
+  cashAccounts?: CashAccount[];
   branches?: Branch[];
   summary?: {
     unpaid_remaining: number;
     overdue_remaining: number;
     total_paid: number;
   };
-  filters?: { search?: string; status?: string; branch_id?: string };
+  filters?: Record<string, any>;
 }
 
 const STATUS_BADGE: Record<AccountsPayable['status'], string> = {
@@ -82,10 +93,6 @@ export default function AccountsPayableIndex({
   summary = { unpaid_remaining: 0, overdue_remaining: 0, total_paid: 0 },
   filters = {},
 }: Props) {
-  const [search, setSearch] = useState(filters.search || '');
-  const [selectedStatus, setSelectedStatus] = useState(filters.status || '');
-  const [selectedBranch, setSelectedBranch] = useState(filters.branch_id || '');
-
   const [selectedAp, setSelectedAp] = useState<AccountsPayable | null>(null);
   const [viewingAp, setViewingAp] = useState<AccountsPayable | null>(null);
 
@@ -95,27 +102,6 @@ export default function AccountsPayableIndex({
     payment_date: new Date().toISOString().split('T')[0],
     notes: '',
   });
-
-  const applyFilters = (overrides?: Partial<NonNullable<Props['filters']>>) => {
-    router.get(
-      '/accounts-payable',
-      {
-        search: overrides?.search ?? search,
-        status: overrides?.status ?? selectedStatus,
-        branch_id: overrides?.branch_id ?? selectedBranch,
-      },
-      { preserveState: true }
-    );
-  };
-
-  const resetFilters = () => {
-    setSearch('');
-    setSelectedStatus('');
-    setSelectedBranch('');
-    router.get('/accounts-payable', {}, { preserveState: true });
-  };
-
-  const hasActiveFilters = Boolean(search || selectedStatus || selectedBranch);
 
   const handleOpenPay = (ap: AccountsPayable) => {
     payForm.clearErrors();
@@ -133,6 +119,7 @@ export default function AccountsPayableIndex({
     e.preventDefault();
     if (!selectedAp) return;
     payForm.post(`/accounts-payable/${selectedAp.id}/pay`, {
+      preserveScroll: true,
       onSuccess: () => {
         setSelectedAp(null);
         setViewingAp(null);
@@ -145,6 +132,166 @@ export default function AccountsPayableIndex({
     ? Math.max(0, Number(selectedAp.total_amount) - Number(selectedAp.paid_amount))
     : 0;
 
+  const columns: ColumnDef<AccountsPayable>[] = [
+    {
+      header: 'No. Invoice',
+      accessorKey: 'invoice_number',
+      sortable: true,
+      cell: (ap) => (
+        <div>
+          <button
+            onClick={() => setViewingAp(ap)}
+            className="font-mono font-bold text-indigo-600 hover:underline text-left"
+          >
+            {ap.invoice_number}
+          </button>
+          {ap.purchase_order && (
+            <div className="text-[10px] font-mono text-slate-400">
+              Ref PO:{' '}
+              {ap.purchase_order.po_number ||
+                ap.purchase_order.code ||
+                `#${ap.purchase_order.id}`}
+            </div>
+          )}
+        </div>
+      ),
+    },
+    {
+      header: 'Supplier & Cabang',
+      cell: (ap) => (
+        <div>
+          <div className="font-semibold text-slate-900">{ap.supplier?.name || '-'}</div>
+          <div className="text-[10px] text-slate-400">{ap.branch?.name || '-'}</div>
+        </div>
+      ),
+    },
+    {
+      header: 'Jatuh Tempo',
+      accessorKey: 'due_date',
+      sortable: true,
+      cell: (ap) => {
+        const overdue = isOverdue(ap.due_date, ap.status);
+        return (
+          <div className="whitespace-nowrap">
+            <span
+              className={`font-mono font-semibold ${
+                overdue
+                  ? 'text-rose-600'
+                  : ap.status === 'PAID'
+                  ? 'text-slate-500'
+                  : 'text-amber-700'
+              }`}
+            >
+              {formatDateOnly(ap.due_date)}
+            </span>
+            {overdue && (
+              <span className="ml-1.5 px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 text-[9px] font-bold">
+                OVERDUE
+              </span>
+            )}
+          </div>
+        );
+      },
+    },
+    {
+      header: 'Total Tagihan',
+      accessorKey: 'total_amount',
+      sortable: true,
+      align: 'right',
+      cell: (ap) => (
+        <span className="font-mono font-semibold text-slate-900">
+          {formatRupiah(ap.total_amount)}
+        </span>
+      ),
+    },
+    {
+      header: 'Terbayar',
+      accessorKey: 'paid_amount',
+      sortable: true,
+      align: 'right',
+      cell: (ap) => (
+        <span className="font-mono text-emerald-600">{formatRupiah(ap.paid_amount)}</span>
+      ),
+    },
+    {
+      header: 'Sisa Hutang',
+      align: 'right',
+      cell: (ap) => {
+        const remaining = Math.max(0, Number(ap.total_amount) - Number(ap.paid_amount));
+        return (
+          <span className="font-mono font-bold text-slate-900">
+            {formatRupiah(remaining)}
+          </span>
+        );
+      },
+    },
+    {
+      header: 'Status',
+      accessorKey: 'status',
+      sortable: true,
+      cell: (ap) => (
+        <span
+          className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold border ${
+            STATUS_BADGE[ap.status] || STATUS_BADGE.UNPAID
+          }`}
+        >
+          {ap.status}
+        </span>
+      ),
+    },
+    {
+      header: 'Aksi',
+      align: 'right',
+      cell: (ap) => (
+        <div className="inline-flex items-center justify-end gap-1.5">
+          <button
+            onClick={() => setViewingAp(ap)}
+            title="Detail & Riwayat Pembayaran"
+            className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded transition-colors"
+          >
+            <Eye size={14} />
+          </button>
+
+          {ap.status !== 'PAID' && (
+            <button
+              onClick={() => handleOpenPay(ap)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded text-[11px] font-semibold shadow-sm transition-colors"
+            >
+              <CreditCard size={12} /> Bayar
+            </button>
+          )}
+        </div>
+      ),
+    },
+  ];
+
+  const filterConfigs: FilterConfig[] = [
+    ...(branches.length > 0
+      ? [
+          {
+            key: 'branch_id',
+            label: 'Cabang',
+            options: branches.map((b) => ({
+              label: `[${b.code}] ${b.name}`,
+              value: String(b.id),
+            })),
+          },
+        ]
+      : []),
+    {
+      key: 'status',
+      label: 'Status Tagihan',
+      options: [
+        { label: 'UNPAID (Belum Bayar)', value: 'UNPAID' },
+        { label: 'PARTIAL (Cicilan)', value: 'PARTIAL' },
+        { label: 'OVERDUE (Lewat Tempo)', value: 'OVERDUE' },
+        { label: 'PAID (Lunas)', value: 'PAID' },
+      ],
+    },
+  ];
+
+  const listPayables = Array.isArray(payables?.data) ? payables.data : [];
+
   return (
     <DashboardLayout>
       <Head title="Hutang Supplier (AP)" />
@@ -156,7 +303,8 @@ export default function AccountsPayableIndex({
             Hutang Supplier (Accounts Payable)
           </h1>
           <p className="text-xs text-slate-500 mt-1">
-            Daftar kewajiban tagihan atas penerimaan barang PO supplier, pemantauan jatuh tempo, dan jurnal pelunasan.
+            Daftar kewajiban tagihan atas penerimaan barang PO supplier, pemantauan jatuh tempo,
+            dan jurnal pelunasan.
           </p>
         </div>
       </div>
@@ -165,7 +313,9 @@ export default function AccountsPayableIndex({
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
         <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex items-center justify-between">
           <div>
-            <div className="text-[11px] font-bold text-slate-400 uppercase">Sisa Hutang Belum Lunas</div>
+            <div className="text-[11px] font-bold text-slate-400 uppercase">
+              Sisa Hutang Belum Lunas
+            </div>
             <div className="text-lg font-mono font-bold text-slate-900 mt-1">
               {formatRupiah(summary.unpaid_remaining)}
             </div>
@@ -177,7 +327,9 @@ export default function AccountsPayableIndex({
 
         <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex items-center justify-between">
           <div>
-            <div className="text-[11px] font-bold text-slate-400 uppercase">Lewat Jatuh Tempo (Overdue)</div>
+            <div className="text-[11px] font-bold text-slate-400 uppercase">
+              Lewat Jatuh Tempo (Overdue)
+            </div>
             <div className="text-lg font-mono font-bold text-rose-600 mt-1">
               {formatRupiah(summary.overdue_remaining)}
             </div>
@@ -189,7 +341,9 @@ export default function AccountsPayableIndex({
 
         <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm flex items-center justify-between">
           <div>
-            <div className="text-[11px] font-bold text-slate-400 uppercase">Total Sudah Dibayarkan</div>
+            <div className="text-[11px] font-bold text-slate-400 uppercase">
+              Total Sudah Dibayarkan
+            </div>
             <div className="text-lg font-mono font-bold text-emerald-600 mt-1">
               {formatRupiah(summary.total_paid)}
             </div>
@@ -200,336 +354,147 @@ export default function AccountsPayableIndex({
         </div>
       </div>
 
-      {/* Filter Bar */}
-      <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm mb-6 flex flex-col lg:flex-row gap-3 justify-between">
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            applyFilters();
-          }}
-          className="relative w-full lg:w-80"
-        >
-          <input
-            type="text"
-            placeholder="Cari No. Invoice atau Nama Supplier..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs"
-          />
-          <Search size={14} className="absolute left-3 top-2.5 text-slate-400" />
-        </form>
+      {/* Global DataTable */}
+      <DataTable<AccountsPayable>
+        columns={columns}
+        data={listPayables}
+        meta={payables}
+        routeUrl="/accounts-payable"
+        filters={filters}
+        filterConfigs={filterConfigs}
+        searchPlaceholder="Cari berdasarkan nomor invoice, referensi PO, atau nama supplier..."
+        emptyIcon={<FileText size={24} className="text-indigo-500" />}
+        emptyTitle="Tidak ada data tagihan hutang supplier"
+        emptyDescription="Tagihan hutang akan tercatat otomatis saat proses penerimaan barang (Goods Receipt) dari Purchase Order."
+      />
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          {branches.length > 0 && (
-            <select
-              value={selectedBranch}
-              onChange={(e) => {
-                setSelectedBranch(e.target.value);
-                applyFilters({ branch_id: e.target.value });
-              }}
-              className="bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-xs font-medium"
-            >
-              <option value="">Semua Cabang</option>
-              {branches.map((b) => (
-                <option key={b.id} value={b.id}>
-                  [{b.code}] {b.name}
-                </option>
-              ))}
-            </select>
-          )}
-
-          <select
-            value={selectedStatus}
-            onChange={(e) => {
-              setSelectedStatus(e.target.value);
-              applyFilters({ status: e.target.value });
-            }}
-            className="bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-xs font-medium"
-          >
-            <option value="">Semua Status</option>
-            <option value="UNPAID">UNPAID (Belum Bayar)</option>
-            <option value="PARTIAL">PARTIAL (Cicilan)</option>
-            <option value="OVERDUE">OVERDUE (Lewat Tempo)</option>
-            <option value="PAID">PAID (Lunas)</option>
-          </select>
-
-          {hasActiveFilters && (
-            <button
-              type="button"
-              onClick={resetFilters}
-              className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-medium text-slate-600 hover:text-rose-600 hover:bg-rose-50 rounded-lg border border-slate-200 transition-colors"
-            >
-              <RotateCcw size={12} /> Reset
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Table */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead>
-              <tr className="bg-slate-50/80 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase">
-                <th className="py-3.5 px-4">No. Invoice</th>
-                <th className="py-3.5 px-4">Supplier & Cabang</th>
-                <th className="py-3.5 px-4">Jatuh Tempo</th>
-                <th className="py-3.5 px-4 text-right">Total Tagihan</th>
-                <th className="py-3.5 px-4 text-right">Terbayar</th>
-                <th className="py-3.5 px-4 text-right">Sisa Hutang</th>
-                <th className="py-3.5 px-4">Status</th>
-                <th className="py-3.5 px-4 text-right">Aksi</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 text-slate-700">
-              {payables.data.length > 0 ? (
-                payables.data.map((ap) => {
-                  const remaining = Math.max(0, Number(ap.total_amount) - Number(ap.paid_amount));
-                  const overdue = isOverdue(ap.due_date, ap.status);
-
-                  return (
-                    <tr key={ap.id} className="hover:bg-slate-50/60 transition-colors">
-                      <td className="py-3 px-4">
-                        <button
-                          onClick={() => setViewingAp(ap)}
-                          className="font-mono font-bold text-indigo-600 hover:underline text-left"
-                        >
-                          {ap.invoice_number}
-                        </button>
-                        {ap.purchase_order && (
-                          <div className="text-[10px] font-mono text-slate-400">
-                            Ref PO: {ap.purchase_order.po_number || ap.purchase_order.code || `#${ap.purchase_order.id}`}
-                          </div>
-                        )}
-                      </td>
-
-                      <td className="py-3 px-4">
-                        <div className="font-semibold text-slate-900">{ap.supplier?.name || '-'}</div>
-                        <div className="text-[10px] text-slate-400">{ap.branch?.name || '-'}</div>
-                      </td>
-
-                      <td className="py-3 px-4 whitespace-nowrap">
-                        <span
-                          className={`font-mono font-semibold ${
-                            overdue ? 'text-rose-600' : ap.status === 'PAID' ? 'text-slate-500' : 'text-amber-700'
-                          }`}
-                        >
-                          {formatDateOnly(ap.due_date)}
-                        </span>
-                        {overdue && (
-                          <span className="ml-1.5 px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 text-[9px] font-bold">
-                            OVERDUE
-                          </span>
-                        )}
-                      </td>
-
-                      <td className="py-3 px-4 text-right font-mono font-semibold text-slate-900">
-                        {formatRupiah(ap.total_amount)}
-                      </td>
-
-                      <td className="py-3 px-4 text-right font-mono text-emerald-600">
-                        {formatRupiah(ap.paid_amount)}
-                      </td>
-
-                      <td className="py-3 px-4 text-right font-mono font-bold text-slate-900">
-                        {formatRupiah(remaining)}
-                      </td>
-
-                      <td className="py-3 px-4">
-                        <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold border ${
-                            STATUS_BADGE[ap.status] || STATUS_BADGE.UNPAID
-                          }`}
-                        >
-                          {ap.status}
-                        </span>
-                      </td>
-
-                      <td className="py-3 px-4 text-right">
-                        <div className="inline-flex items-center justify-end gap-1.5">
-                          <button
-                            onClick={() => setViewingAp(ap)}
-                            title="Detail & Riwayat Pembayaran"
-                            className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded"
-                          >
-                            <Eye size={14} />
-                          </button>
-
-                          {ap.status !== 'PAID' && (
-                            <button
-                              onClick={() => handleOpenPay(ap)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded text-[11px] font-semibold shadow-sm transition-colors"
-                            >
-                              <CreditCard size={12} /> Bayar
-                            </button>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
-              ) : (
-                <tr>
-                  <td colSpan={8} className="py-10 text-center text-slate-400">
-                    Tidak ada data tagihan hutang supplier.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        {/* Pagination */}
-        {payables.links.length > 3 && (
-          <div className="px-4 py-3 border-t border-slate-200 bg-slate-50/50 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
-            <div>
-              Menampilkan <span className="font-semibold text-slate-700">{payables.from ?? 0}</span> -{' '}
-              <span className="font-semibold text-slate-700">{payables.to ?? 0}</span> dari{' '}
-              <span className="font-semibold text-slate-700">{payables.total}</span> tagihan
+      {/* Modal Bayar Tagihan Supplier */}
+      <FormModal
+        isOpen={Boolean(selectedAp)}
+        onClose={() => setSelectedAp(null)}
+        title="Bayar Tagihan Supplier"
+        onSubmit={handleSubmit}
+        processing={payForm.processing}
+        submitLabel="Proses Pembayaran"
+        maxWidth="md"
+      >
+        {selectedAp && (
+          <div className="space-y-4 text-xs">
+            <div className="text-slate-600 bg-indigo-50/60 border border-indigo-100 rounded-lg px-3.5 py-2">
+              <strong className="text-slate-900">{selectedAp.supplier?.name}</strong> —{' '}
+              <span className="font-mono font-semibold text-indigo-700">
+                {selectedAp.invoice_number}
+              </span>
             </div>
-            <div className="flex flex-wrap gap-1">
-              {payables.links.map((link, idx) => (
+
+            <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-1.5">
+              <div className="flex justify-between text-slate-600">
+                <span>Total Tagihan:</span>
+                <span className="font-mono font-semibold">
+                  {formatRupiah(selectedAp.total_amount)}
+                </span>
+              </div>
+              <div className="flex justify-between text-slate-600">
+                <span>Sudah Dibayar:</span>
+                <span className="font-mono text-emerald-600">
+                  {formatRupiah(selectedAp.paid_amount)}
+                </span>
+              </div>
+              <div className="pt-1.5 border-t border-slate-200 flex justify-between font-bold text-slate-900">
+                <span>Sisa Kewajiban:</span>
+                <span className="font-mono text-indigo-600">
+                  {formatRupiah(remainingForSelected)}
+                </span>
+              </div>
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Sumber Akun Kas / Bank *
+              </label>
+              <select
+                value={payForm.data.cash_account_id}
+                onChange={(e) => payForm.setData('cash_account_id', e.target.value)}
+                className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-indigo-500"
+              >
+                <option value="">Pilih rekening akun kas atau bank</option>
+                {cashAccounts.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    [{c.code}] {c.name}
+                  </option>
+                ))}
+              </select>
+              {payForm.errors.cash_account_id && (
+                <p className="text-[11px] text-rose-600 mt-1">
+                  {payForm.errors.cash_account_id}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <div className="flex justify-between items-center mb-1">
+                <label className="font-semibold text-slate-700">
+                  Nominal Pembayaran (Rp) *
+                </label>
                 <button
-                  key={idx}
-                  disabled={!link.url}
-                  onClick={() => link.url && router.get(link.url, {}, { preserveState: true })}
-                  dangerouslySetInnerHTML={{ __html: link.label }}
-                  className={`px-2.5 py-1 rounded border text-[11px] font-medium transition-colors ${
-                    link.active
-                      ? 'bg-indigo-600 text-white border-indigo-600'
-                      : link.url
-                      ? 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                      : 'bg-slate-50 text-slate-300 border-slate-100 cursor-not-allowed'
-                  }`}
-                />
-              ))}
+                  type="button"
+                  onClick={() => payForm.setData('payment_amount', remainingForSelected)}
+                  className="text-[11px] font-semibold text-indigo-600 hover:underline"
+                >
+                  Lunasi Semua
+                </button>
+              </div>
+              <input
+                type="number"
+                min="1"
+                max={remainingForSelected}
+                step="any"
+                placeholder="Nominal uang yang dibayarkan"
+                value={payForm.data.payment_amount}
+                onChange={(e) =>
+                  payForm.setData('payment_amount', parseFloat(e.target.value) || 0)
+                }
+                className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg font-mono font-bold text-indigo-600 text-right focus:bg-white focus:outline-none focus:border-indigo-500"
+              />
+              {payForm.errors.payment_amount && (
+                <p className="text-[11px] text-rose-600 mt-1">
+                  {payForm.errors.payment_amount}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Tanggal Pembayaran *
+              </label>
+              <input
+                type="date"
+                value={payForm.data.payment_date}
+                onChange={(e) => payForm.setData('payment_date', e.target.value)}
+                className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-indigo-500"
+              />
+              {payForm.errors.payment_date && (
+                <p className="text-[11px] text-rose-600 mt-1">
+                  {payForm.errors.payment_date}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                Catatan / No. Referensi Transfer (Opsional)
+              </label>
+              <input
+                type="text"
+                placeholder="Nomor bukti transfer bank atau catatan pembayaran"
+                value={payForm.data.notes}
+                onChange={(e) => payForm.setData('notes', e.target.value)}
+                className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-indigo-500"
+              />
             </div>
           </div>
         )}
-      </div>
-
-      {/* Modal Bayar Tagihan Supplier */}
-      {selectedAp && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm">
-          <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-200 flex justify-between items-center bg-slate-50/70">
-              <div>
-                <h2 className="text-sm font-bold text-slate-900">Bayar Tagihan Supplier</h2>
-                <p className="text-[11px] text-slate-500 mt-0.5">
-                  {selectedAp.supplier?.name} — <span className="font-mono">{selectedAp.invoice_number}</span>
-                </p>
-              </div>
-              <button onClick={() => setSelectedAp(null)} className="text-slate-400 hover:text-slate-600">
-                <X size={18} />
-              </button>
-            </div>
-
-            <form onSubmit={handleSubmit} className="p-6 space-y-4 text-xs">
-              <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-1.5">
-                <div className="flex justify-between text-slate-600">
-                  <span>Total Tagihan:</span>
-                  <span className="font-mono font-semibold">{formatRupiah(selectedAp.total_amount)}</span>
-                </div>
-                <div className="flex justify-between text-slate-600">
-                  <span>Sudah Dibayar:</span>
-                  <span className="font-mono text-emerald-600">{formatRupiah(selectedAp.paid_amount)}</span>
-                </div>
-                <div className="pt-1.5 border-t border-slate-200 flex justify-between font-bold text-slate-900">
-                  <span>Sisa Kewajiban:</span>
-                  <span className="font-mono text-indigo-600">{formatRupiah(remainingForSelected)}</span>
-                </div>
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Sumber Akun Kas / Bank *</label>
-                <select
-                  value={payForm.data.cash_account_id}
-                  onChange={(e) => payForm.setData('cash_account_id', e.target.value)}
-                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg"
-                >
-                  <option value="">Pilih Akun Kas/Bank</option>
-                  {cashAccounts.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      [{c.code}] {c.name}
-                    </option>
-                  ))}
-                </select>
-                {payForm.errors.cash_account_id && (
-                  <p className="text-[11px] text-rose-600 mt-1">{payForm.errors.cash_account_id}</p>
-                )}
-              </div>
-
-              <div>
-                <div className="flex justify-between items-center mb-1">
-                  <label className="font-semibold text-slate-700">Nominal Pembayaran (Rp) *</label>
-                  <button
-                    type="button"
-                    onClick={() => payForm.setData('payment_amount', remainingForSelected)}
-                    className="text-[11px] font-semibold text-indigo-600 hover:underline"
-                  >
-                    Lunasi Semua
-                  </button>
-                </div>
-                <input
-                  type="number"
-                  min="1"
-                  max={remainingForSelected}
-                  step="any"
-                  value={payForm.data.payment_amount}
-                  onChange={(e) => payForm.setData('payment_amount', parseFloat(e.target.value) || 0)}
-                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg font-mono font-bold text-indigo-600 text-right"
-                />
-                {payForm.errors.payment_amount && (
-                  <p className="text-[11px] text-rose-600 mt-1">{payForm.errors.payment_amount}</p>
-                )}
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">Tanggal Pembayaran *</label>
-                <input
-                  type="date"
-                  value={payForm.data.payment_date}
-                  onChange={(e) => payForm.setData('payment_date', e.target.value)}
-                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg"
-                />
-                {payForm.errors.payment_date && (
-                  <p className="text-[11px] text-rose-600 mt-1">{payForm.errors.payment_date}</p>
-                )}
-              </div>
-
-              <div>
-                <label className="block font-semibold text-slate-700 mb-1">
-                  Catatan / No. Referensi Transfer (Opsional)
-                </label>
-                <input
-                  type="text"
-                  placeholder="misal: Transfer BCA Ref #88219"
-                  value={payForm.data.notes}
-                  onChange={(e) => payForm.setData('notes', e.target.value)}
-                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg"
-                />
-              </div>
-
-              <div className="pt-4 border-t border-slate-200 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setSelectedAp(null)}
-                  className="px-4 py-2 border border-slate-300 rounded-lg text-xs font-medium text-slate-700"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={payForm.processing}
-                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-medium shadow-sm disabled:opacity-50"
-                >
-                  {payForm.processing ? 'Memproses...' : 'Proses Pembayaran'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+      </FormModal>
 
       {/* Modal Detail & Riwayat Pembayaran */}
       {viewingAp && (
@@ -538,7 +503,9 @@ export default function AccountsPayableIndex({
             <div className="px-6 py-4 border-b border-slate-200 flex justify-between items-center bg-slate-50/70">
               <div className="flex items-center gap-2">
                 <FileText size={16} className="text-indigo-600" />
-                <h2 className="text-sm font-bold font-mono text-slate-900">{viewingAp.invoice_number}</h2>
+                <h2 className="text-sm font-bold font-mono text-slate-900">
+                  {viewingAp.invoice_number}
+                </h2>
                 <span
                   className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
                     STATUS_BADGE[viewingAp.status]
@@ -547,7 +514,10 @@ export default function AccountsPayableIndex({
                   {viewingAp.status}
                 </span>
               </div>
-              <button onClick={() => setViewingAp(null)} className="text-slate-400 hover:text-slate-600">
+              <button
+                onClick={() => setViewingAp(null)}
+                className="text-slate-400 hover:text-slate-600 transition-colors"
+              >
                 <X size={18} />
               </button>
             </div>
@@ -556,22 +526,35 @@ export default function AccountsPayableIndex({
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
                 <div>
                   <div className="text-[10px] font-bold text-slate-400 uppercase">Supplier</div>
-                  <div className="font-semibold text-slate-800 mt-0.5">{viewingAp.supplier?.name}</div>
+                  <div className="font-semibold text-slate-800 mt-0.5">
+                    {viewingAp.supplier?.name}
+                  </div>
                 </div>
                 <div>
                   <div className="text-[10px] font-bold text-slate-400 uppercase">Cabang</div>
-                  <div className="font-semibold text-slate-800 mt-0.5">{viewingAp.branch?.name}</div>
+                  <div className="font-semibold text-slate-800 mt-0.5">
+                    {viewingAp.branch?.name}
+                  </div>
                 </div>
                 <div>
-                  <div className="text-[10px] font-bold text-slate-400 uppercase">Jatuh Tempo</div>
+                  <div className="text-[10px] font-bold text-slate-400 uppercase">
+                    Jatuh Tempo
+                  </div>
                   <div className="font-mono font-semibold text-slate-800 mt-0.5">
                     {formatDateOnly(viewingAp.due_date)}
                   </div>
                 </div>
                 <div>
-                  <div className="text-[10px] font-bold text-slate-400 uppercase">Sisa Tagihan</div>
+                  <div className="text-[10px] font-bold text-slate-400 uppercase">
+                    Sisa Tagihan
+                  </div>
                   <div className="font-mono font-bold text-rose-600 mt-0.5">
-                    {formatRupiah(Math.max(0, Number(viewingAp.total_amount) - Number(viewingAp.paid_amount)))}
+                    {formatRupiah(
+                      Math.max(
+                        0,
+                        Number(viewingAp.total_amount) - Number(viewingAp.paid_amount)
+                      )
+                    )}
                   </div>
                 </div>
               </div>
@@ -597,7 +580,9 @@ export default function AccountsPayableIndex({
                               <td className="py-2 px-3 font-mono font-bold text-indigo-600">
                                 {j.journal_number}
                               </td>
-                              <td className="py-2 px-3 font-mono">{formatDateOnly(j.transaction_date)}</td>
+                              <td className="py-2 px-3 font-mono">
+                                {formatDateOnly(j.transaction_date)}
+                              </td>
                               <td className="py-2 px-3">
                                 {creditEntry?.chart_of_account
                                   ? `[${creditEntry.chart_of_account.code}] ${creditEntry.chart_of_account.name}`
@@ -624,14 +609,14 @@ export default function AccountsPayableIndex({
               {viewingAp.status !== 'PAID' && (
                 <button
                   onClick={() => handleOpenPay(viewingAp)}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold shadow-sm"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold shadow-sm transition-colors"
                 >
                   <CreditCard size={13} /> Bayar Sekarang
                 </button>
               )}
               <button
                 onClick={() => setViewingAp(null)}
-                className="px-4 py-1.5 border border-slate-300 bg-white rounded-lg text-xs font-medium text-slate-700"
+                className="px-4 py-1.5 border border-slate-300 bg-white hover:bg-slate-50 rounded-lg text-xs font-medium text-slate-700 transition-colors"
               >
                 Tutup
               </button>

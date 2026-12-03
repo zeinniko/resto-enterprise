@@ -1,9 +1,11 @@
+// resources/js/Pages/MenuExtras/Index.tsx
 import React, { useState } from 'react';
 import DashboardLayout from '@/Layouts/DashboardLayout';
 import { Head, router, useForm } from '@inertiajs/react';
-import { 
-  Plus, Search, Edit3, Trash2, X, PlusCircle, Save, Layers 
-} from 'lucide-react';
+import { Plus, Edit3, Trash2, PlusCircle, Layers } from 'lucide-react';
+import DataTable, { ColumnDef, FilterConfig, PaginationMeta } from '@/Components/UI/DataTable';
+import FormModal from '@/Components/UI/FormModal';
+import StatusToggle from '@/Components/UI/StatusToggle';
 
 interface MenuExtra {
   id: number;
@@ -13,19 +15,11 @@ interface MenuExtra {
 }
 
 interface Props {
-  extras?: {
-    data: MenuExtra[];
-    links: { url: string | null; label: string; active: boolean }[];
-    total: number;
-  };
-  filters: { search?: string };
+  extras?: PaginationMeta & { data: MenuExtra[] };
+  filters?: Record<string, any>;
 }
 
-export default function MenuExtrasIndex({ 
-  extras = { data: [], links: [], total: 0 }, 
-  filters 
-}: Props) {
-  const [search, setSearch] = useState(filters.search || '');
+export default function MenuExtrasIndex({ extras, filters = {} }: Props) {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingExtra, setEditingExtra] = useState<MenuExtra | null>(null);
 
@@ -34,11 +28,6 @@ export default function MenuExtrasIndex({
     price: 0,
     is_active: true,
   });
-
-  const handleSearch = (e: React.FormEvent) => {
-    e.preventDefault();
-    router.get('/menu-extras', { search }, { preserveState: true });
-  };
 
   const handleOpenModal = (item: MenuExtra | null = null) => {
     clearErrors();
@@ -59,6 +48,7 @@ export default function MenuExtrasIndex({
     e.preventDefault();
     if (editingExtra) {
       put(`/menu-extras/${editingExtra.id}`, {
+        preserveScroll: true,
         onSuccess: () => {
           setIsModalOpen(false);
           reset();
@@ -66,6 +56,7 @@ export default function MenuExtrasIndex({
       });
     } else {
       post('/menu-extras', {
+        preserveScroll: true,
         onSuccess: () => {
           setIsModalOpen(false);
           reset();
@@ -76,9 +67,82 @@ export default function MenuExtrasIndex({
 
   const handleDelete = (extra: MenuExtra) => {
     if (confirm(`Hapus topping / extra "${extra.name}"?`)) {
-      router.delete(`/menu-extras/${extra.id}`);
+      router.delete(`/menu-extras/${extra.id}`, { preserveScroll: true });
     }
   };
+
+  const columns: ColumnDef<MenuExtra>[] = [
+    {
+      header: 'Nama Extra / Topping',
+      accessorKey: 'name',
+      sortable: true,
+      cell: (ex) => (
+        <div className="font-bold text-slate-900 flex items-center gap-2">
+          <PlusCircle size={15} className="text-emerald-600 shrink-0" />
+          <span>{ex.name}</span>
+        </div>
+      ),
+    },
+    {
+      header: 'Harga Tambahan (Rp)',
+      accessorKey: 'price',
+      sortable: true,
+      cell: (ex) => (
+        <span className="font-mono font-bold text-slate-900">
+          Rp {Number(ex.price).toLocaleString('id-ID')}
+        </span>
+      ),
+    },
+    {
+      header: 'Ketersediaan',
+      accessorKey: 'is_active',
+      sortable: true,
+      cell: (ex) => (
+        <span
+          className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+            ex.is_active
+              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+              : 'bg-rose-50 text-rose-700 border-rose-200'
+          }`}
+        >
+          {ex.is_active ? 'Tersedia' : 'Non-Aktif'}
+        </span>
+      ),
+    },
+    {
+      header: 'Aksi',
+      align: 'right',
+      cell: (ex) => (
+        <div className="flex items-center justify-end gap-1">
+          <button
+            onClick={() => handleOpenModal(ex)}
+            className="p-1.5 text-slate-400 hover:text-indigo-600 rounded-lg hover:bg-slate-100 transition-colors"
+            title="Edit"
+          >
+            <Edit3 size={15} />
+          </button>
+          <button
+            onClick={() => handleDelete(ex)}
+            className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-slate-100 transition-colors"
+            title="Hapus"
+          >
+            <Trash2 size={15} />
+          </button>
+        </div>
+      ),
+    },
+  ];
+
+  const filterConfigs: FilterConfig[] = [
+    {
+      key: 'is_active',
+      label: 'Ketersediaan',
+      options: [
+        { label: 'Tersedia', value: '1' },
+        { label: 'Non-Aktif', value: '0' },
+      ],
+    },
+  ];
 
   const listData = Array.isArray(extras?.data) ? extras.data : [];
 
@@ -86,10 +150,11 @@ export default function MenuExtrasIndex({
     <DashboardLayout>
       <Head title="Menu Extras & Topping" />
 
-      {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
         <div>
-          <h1 className="text-xl font-bold text-slate-900 tracking-tight">Menu Extras & Modifiers</h1>
+          <h1 className="text-xl font-bold text-slate-900 tracking-tight">
+            Menu Extras & Modifiers
+          </h1>
           <p className="text-xs text-slate-500 mt-1">
             Kelola opsional topping, add-on, dan modifier item makanan/minuman POS.
           </p>
@@ -103,145 +168,65 @@ export default function MenuExtrasIndex({
         </button>
       </div>
 
-      {/* Search Bar */}
-      <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm mb-6">
-        <form onSubmit={handleSearch} className="relative w-full sm:w-80">
+      <DataTable<MenuExtra>
+        columns={columns}
+        data={listData}
+        meta={extras}
+        routeUrl="/menu-extras"
+        filters={filters}
+        filterConfigs={filterConfigs}
+        searchPlaceholder="Cari berdasarkan nama topping atau extra..."
+        emptyIcon={<Layers size={24} className="text-indigo-500" />}
+        emptyTitle="Belum ada data menu extra terdaftar"
+        emptyDescription="Tambahkan pilihan topping, add-on, atau modifier tambahan untuk menu POS."
+        emptyActionLabel="Tambah Topping"
+        onEmptyAction={() => handleOpenModal(null)}
+      />
+
+      <FormModal
+        isOpen={isModalOpen}
+        onClose={() => setIsModalOpen(false)}
+        title={editingExtra ? 'Edit Menu Extra' : 'Input Menu Extra Baru'}
+        onSubmit={handleSubmit}
+        processing={processing}
+        submitLabel="Simpan Extra"
+      >
+        <div>
+          <label className="block text-xs font-semibold text-slate-700 mb-1">
+            Nama Extra / Topping *
+          </label>
           <input
             type="text"
-            placeholder="Cari nama topping..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs text-slate-800 placeholder-slate-400 focus:outline-none focus:border-indigo-500 focus:bg-white transition-all"
+            value={data.name}
+            onChange={(e) => setData('name', e.target.value)}
+            placeholder="Masukkan nama topping atau modifier tambahan"
+            className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-indigo-500"
           />
-          <Search size={14} className="absolute left-3 top-3 text-slate-400" />
-        </form>
-      </div>
-
-      {/* Data Table */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        <table className="w-full text-left border-collapse text-xs">
-          <thead>
-            <tr className="bg-slate-50/80 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase tracking-wider">
-              <th className="py-3.5 px-4">Nama Extra / Topping</th>
-              <th className="py-3.5 px-4">Harga Tambahan (Rp)</th>
-              <th className="py-3.5 px-4">Ketersediaan</th>
-              <th className="py-3.5 px-4 text-right">Aksi</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100 text-slate-700">
-            {listData.length > 0 ? (
-              listData.map((ex) => (
-                <tr key={ex.id} className="hover:bg-slate-50/60 transition-colors">
-                  <td className="py-3 px-4 font-bold text-slate-900 flex items-center gap-2">
-                    <PlusCircle size={15} className="text-emerald-600" />
-                    {ex.name}
-                  </td>
-                  <td className="py-3 px-4 font-mono font-bold text-slate-900">
-                    Rp {Number(ex.price).toLocaleString('id-ID')}
-                  </td>
-                  <td className="py-3 px-4">
-                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
-                      ex.is_active ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-rose-50 text-rose-700 border-rose-200'
-                    }`}>
-                      {ex.is_active ? 'Tersedia' : 'Non-Aktif'}
-                    </span>
-                  </td>
-                  <td className="py-3 px-4 text-right">
-                    <div className="flex items-center justify-end gap-1">
-                      <button onClick={() => handleOpenModal(ex)} className="p-1.5 text-slate-400 hover:text-indigo-600 rounded-lg hover:bg-slate-100">
-                        <Edit3 size={15} />
-                      </button>
-                      <button onClick={() => handleDelete(ex)} className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-slate-100">
-                        <Trash2 size={15} />
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))
-            ) : (
-              <tr>
-                <td colSpan={4} className="py-8 text-center text-slate-400">
-                  <Layers size={32} className="mx-auto mb-2 opacity-50" />
-                  Belum ada data menu extra terdaftar.
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
-
-      {/* Modal Form */}
-      {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm">
-          <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50/50">
-              <h2 className="text-sm font-bold text-slate-900">
-                {editingExtra ? 'Edit Menu Extra' : 'Input Menu Extra Baru'}
-              </h2>
-              <button onClick={() => setIsModalOpen(false)} className="text-slate-400 hover:text-slate-600 p-1">
-                <X size={18} />
-              </button>
-            </div>
-
-            <form onSubmit={handleSubmit} className="p-6 space-y-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Nama Extra / Topping *</label>
-                <input
-                  type="text"
-                  value={data.name}
-                  onChange={(e) => setData('name', e.target.value)}
-                  placeholder="misal: Extra Melted Mozzarella"
-                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-indigo-500"
-                />
-                {errors.name && <p className="text-[10px] text-rose-600 mt-1">{errors.name}</p>}
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Harga Tambahan (Rp) *</label>
-                <input
-                  type="number"
-                  step="any"
-                  value={data.price}
-                  onChange={(e) => setData('price', parseFloat(e.target.value) || 0)}
-                  className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg font-mono focus:bg-white focus:outline-none focus:border-indigo-500"
-                />
-                {errors.price && <p className="text-[10px] text-rose-600 mt-1">{errors.price}</p>}
-              </div>
-
-              <div className="flex items-center gap-2 pt-1">
-                <input
-                  type="checkbox"
-                  id="extra_is_active"
-                  checked={data.is_active}
-                  onChange={(e) => setData('is_active', e.target.checked)}
-                  className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 h-4 w-4"
-                />
-                <label htmlFor="extra_is_active" className="text-xs font-medium text-slate-700 cursor-pointer">
-                  Status Topping Tersedia (Aktif POS)
-                </label>
-              </div>
-
-              <div className="pt-4 border-t border-slate-200 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIsModalOpen(false)}
-                  className="px-4 py-2 border border-slate-300 text-slate-700 rounded-lg text-xs font-medium hover:bg-slate-50"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={processing}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-medium shadow-sm"
-                >
-                  <Save size={14} />
-                  Simpan Extra
-                </button>
-              </div>
-            </form>
-          </div>
+          {errors.name && <p className="text-[10px] text-rose-600 mt-1">{errors.name}</p>}
         </div>
-      )}
+
+        <div>
+          <label className="block text-xs font-semibold text-slate-700 mb-1">
+            Harga Tambahan (Rp) *
+          </label>
+          <input
+            type="number"
+            step="any"
+            value={data.price}
+            onChange={(e) => setData('price', parseFloat(e.target.value) || 0)}
+            placeholder="Masukkan nominal harga tambahan (isi 0 jika gratis)"
+            className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg font-mono focus:bg-white focus:outline-none focus:border-indigo-500"
+          />
+          {errors.price && <p className="text-[10px] text-rose-600 mt-1">{errors.price}</p>}
+        </div>
+
+        <StatusToggle
+          label="Status Topping Tersedia (Aktif POS)"
+          description="Aktifkan agar topping atau modifier ini dapat dipilih saat transaksi di kasir."
+          checked={data.is_active}
+          onChange={(val) => setData('is_active', val)}
+        />
+      </FormModal>
     </DashboardLayout>
   );
 }

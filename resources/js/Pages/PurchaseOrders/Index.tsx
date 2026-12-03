@@ -1,14 +1,47 @@
+// resources/js/Pages/PurchaseOrders/Index.tsx
 import React, { useState, useMemo } from 'react';
 import DashboardLayout from '@/Layouts/DashboardLayout';
 import { Head, router, useForm } from '@inertiajs/react';
 import {
-  Plus, Search, Trash2, X, Eye, Pencil, Send, Ban, FileText, Calendar, Building2, Truck
+  Plus,
+  Trash2,
+  X,
+  Eye,
+  Pencil,
+  Send,
+  Ban,
+  FileText,
+  Calendar,
+  Building2,
+  Truck,
 } from 'lucide-react';
+import DataTable, { ColumnDef, FilterConfig, PaginationMeta } from '@/Components/UI/DataTable';
+import FormModal from '@/Components/UI/FormModal';
 
-interface Branch { id: number; name: string; code: string; }
-interface Supplier { id: number; name: string; code: string; }
-interface Unit { id: number; name: string; symbol: string; }
-interface Item { id: number; name: string; sku: string; purchase_unit?: Unit; }
+interface Branch {
+  id: number;
+  name: string;
+  code: string;
+}
+
+interface Supplier {
+  id: number;
+  name: string;
+  code: string;
+}
+
+interface Unit {
+  id: number;
+  name: string;
+  symbol: string;
+}
+
+interface Item {
+  id: number;
+  name: string;
+  sku: string;
+  purchase_unit?: Unit;
+}
 
 type POStatus = 'DRAFT' | 'ORDERED' | 'PARTIAL' | 'COMPLETED' | 'CANCELLED';
 
@@ -39,18 +72,12 @@ interface PurchaseOrder {
 }
 
 interface Props {
-  purchaseOrders: {
-    data: PurchaseOrder[];
-    links: { url: string | null; label: string; active: boolean }[];
-    total: number;
-    from: number | null;
-    to: number | null;
-  };
-  branches: Branch[];
-  suppliers: Supplier[];
-  items: Item[];
-  units: Unit[];
-  filters: { search?: string; status?: string };
+  purchaseOrders?: PaginationMeta & { data: PurchaseOrder[] };
+  branches?: Branch[];
+  suppliers?: Supplier[];
+  items?: Item[];
+  units?: Unit[];
+  filters?: Record<string, any>;
 }
 
 const STATUS_BADGE: Record<POStatus, string> = {
@@ -71,14 +98,12 @@ const formatRupiah = (val: number | string) =>
 
 export default function PurchaseOrdersIndex({
   purchaseOrders,
-  branches,
-  suppliers,
-  items,
-  units,
-  filters,
+  branches = [],
+  suppliers = [],
+  items = [],
+  units = [],
+  filters = {},
 }: Props) {
-  const [search, setSearch] = useState(filters.search || '');
-  const [selectedStatus, setSelectedStatus] = useState(filters.status || '');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingPO, setEditingPO] = useState<PurchaseOrder | null>(null);
   const [viewingPO, setViewingPO] = useState<PurchaseOrder | null>(null);
@@ -141,11 +166,6 @@ export default function PurchaseOrdersIndex({
     setIsModalOpen(true);
   };
 
-  const handleSearch = (e: React.FormEvent) => {
-    e.preventDefault();
-    router.get('/purchase-orders', { search, status: selectedStatus }, { preserveState: true });
-  };
-
   const handleAddItemRow = () => {
     setData('items', [...data.items, { item_id: '', qty_ordered: 1, unit_id: '', unit_price: 0 }]);
   };
@@ -175,6 +195,7 @@ export default function PurchaseOrdersIndex({
     e.preventDefault();
     if (editingPO) {
       put(`/purchase-orders/${editingPO.id}`, {
+        preserveScroll: true,
         onSuccess: () => {
           setIsModalOpen(false);
           setEditingPO(null);
@@ -183,6 +204,7 @@ export default function PurchaseOrdersIndex({
       });
     } else {
       post('/purchase-orders', {
+        preserveScroll: true,
         onSuccess: () => {
           setIsModalOpen(false);
           reset();
@@ -194,17 +216,178 @@ export default function PurchaseOrdersIndex({
   const handleStatusUpdate = (po: PurchaseOrder, newStatus: 'ORDERED' | 'CANCELLED') => {
     const label = newStatus === 'ORDERED' ? 'kirim ke supplier (ORDERED)' : 'batalkan (CANCELLED)';
     if (confirm(`Yakin ingin ${label} untuk PO ${po.po_number}?`)) {
-      router.patch(`/purchase-orders/${po.id}/status`, { status: newStatus }, {
-        onSuccess: () => setViewingPO(null),
-      });
+      router.patch(
+        `/purchase-orders/${po.id}/status`,
+        { status: newStatus },
+        {
+          preserveScroll: true,
+          onSuccess: () => setViewingPO(null),
+        }
+      );
     }
   };
 
   const handleDelete = (po: PurchaseOrder) => {
     if (confirm(`Hapus permanen Purchase Order ${po.po_number}?`)) {
-      router.delete(`/purchase-orders/${po.id}`);
+      router.delete(`/purchase-orders/${po.id}`, { preserveScroll: true });
     }
   };
+
+  const columns: ColumnDef<PurchaseOrder>[] = [
+    {
+      header: 'No. PO',
+      accessorKey: 'po_number',
+      sortable: true,
+      cell: (po) => (
+        <div className="font-mono font-bold text-indigo-600">
+          <button onClick={() => setViewingPO(po)} className="hover:underline text-left">
+            {po.po_number}
+          </button>
+          <div className="text-[10px] font-sans font-normal text-slate-400">
+            {po.items?.length || 0} item
+          </div>
+        </div>
+      ),
+    },
+    {
+      header: 'Cabang',
+      cell: (po) => (
+        <div className="font-semibold">
+          {po.branch?.name}
+          <span className="ml-1.5 text-[10px] font-mono text-slate-400">
+            [{po.branch?.code}]
+          </span>
+        </div>
+      ),
+    },
+    {
+      header: 'Supplier',
+      cell: (po) => <span>{po.supplier?.name || '-'}</span>,
+    },
+    {
+      header: 'Tgl Order / Est.',
+      accessorKey: 'order_date',
+      sortable: true,
+      cell: (po) => (
+        <div>
+          <div>{formatDateInput(po.order_date)}</div>
+          {po.expected_delivery_date && (
+            <div className="text-[10px] text-slate-400">
+              Est: {formatDateInput(po.expected_delivery_date)}
+            </div>
+          )}
+        </div>
+      ),
+    },
+    {
+      header: 'Total Nominal',
+      accessorKey: 'total_amount',
+      sortable: true,
+      align: 'right',
+      cell: (po) => (
+        <span className="font-mono font-bold text-slate-900">
+          {formatRupiah(po.total_amount)}
+        </span>
+      ),
+    },
+    {
+      header: 'Status',
+      accessorKey: 'status',
+      sortable: true,
+      cell: (po) => (
+        <span
+          className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold border ${STATUS_BADGE[po.status]}`}
+        >
+          {po.status}
+        </span>
+      ),
+    },
+    {
+      header: 'Aksi',
+      align: 'right',
+      cell: (po) => (
+        <div className="inline-flex items-center justify-end gap-1">
+          <button
+            onClick={() => setViewingPO(po)}
+            title="Lihat Detail"
+            className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded transition-colors"
+          >
+            <Eye size={14} />
+          </button>
+
+          {po.status === 'DRAFT' && (
+            <>
+              <button
+                onClick={() => openEditModal(po)}
+                title="Edit Draft"
+                className="p-1.5 text-slate-500 hover:text-amber-600 hover:bg-amber-50 rounded transition-colors"
+              >
+                <Pencil size={14} />
+              </button>
+              <button
+                onClick={() => handleStatusUpdate(po, 'ORDERED')}
+                className="inline-flex items-center gap-1 px-2 py-1 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 rounded text-[10px] font-semibold transition-colors"
+              >
+                <Send size={11} /> Order
+              </button>
+            </>
+          )}
+
+          {po.status === 'ORDERED' && (
+            <button
+              onClick={() => handleStatusUpdate(po, 'CANCELLED')}
+              title="Batalkan PO"
+              className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded transition-colors"
+            >
+              <Ban size={14} />
+            </button>
+          )}
+
+          {['DRAFT', 'CANCELLED'].includes(po.status) && (
+            <button
+              onClick={() => handleDelete(po)}
+              title="Hapus PO"
+              className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded transition-colors"
+            >
+              <Trash2 size={14} />
+            </button>
+          )}
+        </div>
+      ),
+    },
+  ];
+
+  const filterConfigs: FilterConfig[] = [
+    {
+      key: 'status',
+      label: 'Status PO',
+      options: [
+        { label: 'DRAFT', value: 'DRAFT' },
+        { label: 'ORDERED', value: 'ORDERED' },
+        { label: 'PARTIAL', value: 'PARTIAL' },
+        { label: 'COMPLETED', value: 'COMPLETED' },
+        { label: 'CANCELLED', value: 'CANCELLED' },
+      ],
+    },
+    {
+      key: 'branch_id',
+      label: 'Cabang',
+      options: branches.map((b) => ({
+        label: `[${b.code}] ${b.name}`,
+        value: String(b.id),
+      })),
+    },
+    {
+      key: 'supplier_id',
+      label: 'Supplier',
+      options: suppliers.map((s) => ({
+        label: `[${s.code}] ${s.name}`,
+        value: String(s.id),
+      })),
+    },
+  ];
+
+  const listPO = Array.isArray(purchaseOrders?.data) ? purchaseOrders.data : [];
 
   return (
     <DashboardLayout>
@@ -220,405 +403,247 @@ export default function PurchaseOrdersIndex({
         </div>
         <button
           onClick={openCreateModal}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-xs rounded-lg transition-colors shadow-sm"
+          className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-xs rounded-lg transition-colors shadow-sm shadow-indigo-200"
         >
           <Plus size={16} /> Buat PO Baru
         </button>
       </div>
 
-      {/* Filter & Search Bar */}
-      <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm mb-6 flex flex-col sm:flex-row gap-3 items-center justify-between">
-        <form onSubmit={handleSearch} className="relative w-full sm:w-80">
-          <input
-            type="text"
-            placeholder="Cari No. PO atau Nama Supplier..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs focus:ring-2 focus:ring-indigo-500/20 focus:border-indigo-500"
-          />
-          <Search size={14} className="absolute left-3 top-2.5 text-slate-400" />
-        </form>
-
-        <select
-          value={selectedStatus}
-          onChange={(e) => {
-            setSelectedStatus(e.target.value);
-            router.get('/purchase-orders', { search, status: e.target.value }, { preserveState: true });
-          }}
-          className="w-full sm:w-52 bg-slate-50 border border-slate-300 rounded-lg px-3 py-2 text-xs font-medium"
-        >
-          <option value="">Semua Status</option>
-          <option value="DRAFT">DRAFT</option>
-          <option value="ORDERED">ORDERED</option>
-          <option value="PARTIAL">PARTIAL</option>
-          <option value="COMPLETED">COMPLETED</option>
-          <option value="CANCELLED">CANCELLED</option>
-        </select>
-      </div>
-
-      {/* Table */}
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="bg-slate-50/80 border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase">
-                <th className="py-3.5 px-4">No. PO</th>
-                <th className="py-3.5 px-4">Cabang</th>
-                <th className="py-3.5 px-4">Supplier</th>
-                <th className="py-3.5 px-4">Tgl Order / Est.</th>
-                <th className="py-3.5 px-4 text-right">Total Nominal</th>
-                <th className="py-3.5 px-4">Status</th>
-                <th className="py-3.5 px-4 text-right">Aksi</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100 text-xs text-slate-700">
-              {purchaseOrders.data.length > 0 ? (
-                purchaseOrders.data.map((po) => (
-                  <tr key={po.id} className="hover:bg-slate-50/60 transition-colors">
-                    <td className="py-3 px-4 font-mono font-bold text-indigo-600">
-                      <button
-                        onClick={() => setViewingPO(po)}
-                        className="hover:underline text-left"
-                      >
-                        {po.po_number}
-                      </button>
-                      <div className="text-[10px] font-sans font-normal text-slate-400">
-                        {po.items?.length || 0} item
-                      </div>
-                    </td>
-                    <td className="py-3 px-4 font-semibold">
-                      {po.branch?.name}
-                      <span className="ml-1.5 text-[10px] font-mono text-slate-400">[{po.branch?.code}]</span>
-                    </td>
-                    <td className="py-3 px-4">{po.supplier?.name}</td>
-                    <td className="py-3 px-4">
-                      <div>{formatDateInput(po.order_date)}</div>
-                      {po.expected_delivery_date && (
-                        <div className="text-[10px] text-slate-400">
-                          Est: {formatDateInput(po.expected_delivery_date)}
-                        </div>
-                      )}
-                    </td>
-                    <td className="py-3 px-4 text-right font-mono font-bold text-slate-900">
-                      {formatRupiah(po.total_amount)}
-                    </td>
-                    <td className="py-3 px-4">
-                      <span
-                        className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold border ${STATUS_BADGE[po.status]}`}
-                      >
-                        {po.status}
-                      </span>
-                    </td>
-                    <td className="py-3 px-4 text-right">
-                      <div className="inline-flex items-center justify-end gap-1">
-                        <button
-                          onClick={() => setViewingPO(po)}
-                          title="Lihat Detail"
-                          className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded"
-                        >
-                          <Eye size={14} />
-                        </button>
-
-                        {po.status === 'DRAFT' && (
-                          <>
-                            <button
-                              onClick={() => openEditModal(po)}
-                              title="Edit Draft"
-                              className="p-1.5 text-slate-500 hover:text-amber-600 hover:bg-amber-50 rounded"
-                            >
-                              <Pencil size={14} />
-                            </button>
-                            <button
-                              onClick={() => handleStatusUpdate(po, 'ORDERED')}
-                              className="inline-flex items-center gap-1 px-2 py-1 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 rounded text-[10px] font-semibold"
-                            >
-                              <Send size={11} /> Order
-                            </button>
-                          </>
-                        )}
-
-                        {po.status === 'ORDERED' && (
-                          <button
-                            onClick={() => handleStatusUpdate(po, 'CANCELLED')}
-                            title="Batalkan PO"
-                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded"
-                          >
-                            <Ban size={14} />
-                          </button>
-                        )}
-
-                        {['DRAFT', 'CANCELLED'].includes(po.status) && (
-                          <button
-                            onClick={() => handleDelete(po)}
-                            title="Hapus PO"
-                            className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded"
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))
-              ) : (
-                <tr>
-                  <td colSpan={7} className="py-10 text-center text-slate-400">
-                    Belum ada data Purchase Order.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-
-        {/* Pagination */}
-        {purchaseOrders.links.length > 3 && (
-          <div className="px-4 py-3 border-t border-slate-200 bg-slate-50/50 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
-            <div>
-              Menampilkan <span className="font-semibold text-slate-700">{purchaseOrders.from ?? 0}</span> -{' '}
-              <span className="font-semibold text-slate-700">{purchaseOrders.to ?? 0}</span> dari{' '}
-              <span className="font-semibold text-slate-700">{purchaseOrders.total}</span> PO
-            </div>
-            <div className="flex flex-wrap gap-1">
-              {purchaseOrders.links.map((link, idx) => (
-                <button
-                  key={idx}
-                  disabled={!link.url}
-                  onClick={() => link.url && router.get(link.url, {}, { preserveState: true })}
-                  dangerouslySetInnerHTML={{ __html: link.label }}
-                  className={`px-2.5 py-1 rounded border text-[11px] font-medium transition-colors ${
-                    link.active
-                      ? 'bg-indigo-600 text-white border-indigo-600'
-                      : link.url
-                      ? 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                      : 'bg-slate-50 text-slate-300 border-slate-100 cursor-not-allowed'
-                  }`}
-                />
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
+      {/* Global DataTable */}
+      <DataTable<PurchaseOrder>
+        columns={columns}
+        data={listPO}
+        meta={purchaseOrders}
+        routeUrl="/purchase-orders"
+        filters={filters}
+        filterConfigs={filterConfigs}
+        searchPlaceholder="Cari berdasarkan nomor PO atau nama supplier..."
+        emptyIcon={<FileText size={24} className="text-indigo-500" />}
+        emptyTitle="Belum ada data Purchase Order"
+        emptyDescription="Buat dokumen Purchase Order untuk mengajukan pembelian bahan baku ke supplier."
+        emptyActionLabel="Buat PO Baru"
+        onEmptyAction={openCreateModal}
+      />
 
       {/* Modal Create / Edit PO */}
-      {isModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm">
-          <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-3xl overflow-hidden max-h-[92vh] flex flex-col">
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50/70">
-              <h2 className="text-sm font-bold text-slate-900">
-                {editingPO ? `Edit Purchase Order — ${editingPO.po_number}` : 'Buat Purchase Order (PO) Baru'}
-              </h2>
-              <button onClick={() => setIsModalOpen(false)} className="text-slate-400 hover:text-slate-600">
-                <X size={18} />
-              </button>
-            </div>
+      <FormModal
+        isOpen={isModalOpen}
+        onClose={() => setIsModalOpen(false)}
+        title={
+          editingPO
+            ? `Edit Purchase Order — ${editingPO.po_number}`
+            : 'Buat Purchase Order (PO) Baru'
+        }
+        onSubmit={handleSubmit}
+        processing={processing}
+        submitLabel={editingPO ? 'Simpan Perubahan' : 'Simpan Draft PO'}
+        maxWidth="3xl"
+      >
+        {(errors as Record<string, string>).message && (
+          <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
+            {(errors as Record<string, string>).message}
+          </div>
+        )}
 
-            <form onSubmit={handleSubmit} className="p-6 overflow-y-auto space-y-4 flex-1">
-              {(errors as Record<string, string>).message && (
-                <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
-                  {(errors as Record<string, string>).message}
-                </div>
-              )}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Cabang Tujuan *
+            </label>
+            <select
+              value={data.branch_id}
+              onChange={(e) => setData('branch_id', e.target.value)}
+              className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-indigo-500"
+            >
+              <option value="">Pilih cabang penerima barang pesanan</option>
+              {branches.map((b) => (
+                <option key={b.id} value={b.id}>
+                  [{b.code}] {b.name}
+                </option>
+              ))}
+            </select>
+            {errors.branch_id && (
+              <p className="text-[11px] text-rose-600 mt-1">{errors.branch_id}</p>
+            )}
+          </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Cabang Tujuan *</label>
-                  <select
-                    value={data.branch_id}
-                    onChange={(e) => setData('branch_id', e.target.value)}
-                    className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg"
-                  >
-                    <option value="">Pilih Cabang</option>
-                    {branches.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        [{b.code}] {b.name}
-                      </option>
-                    ))}
-                  </select>
-                  {errors.branch_id && <p className="text-[11px] text-rose-600 mt-1">{errors.branch_id}</p>}
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Supplier *</label>
-                  <select
-                    value={data.supplier_id}
-                    onChange={(e) => setData('supplier_id', e.target.value)}
-                    className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg"
-                  >
-                    <option value="">Pilih Supplier</option>
-                    {suppliers.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        [{s.code}] {s.name}
-                      </option>
-                    ))}
-                  </select>
-                  {errors.supplier_id && <p className="text-[11px] text-rose-600 mt-1">{errors.supplier_id}</p>}
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">No. PO *</label>
-                  <input
-                    type="text"
-                    value={data.po_number}
-                    onChange={(e) => setData('po_number', e.target.value)}
-                    className="w-full px-3 py-2 text-xs font-mono bg-slate-50 border border-slate-300 rounded-lg"
-                  />
-                  {errors.po_number && <p className="text-[11px] text-rose-600 mt-1">{errors.po_number}</p>}
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Tanggal Order *</label>
-                  <input
-                    type="date"
-                    value={data.order_date}
-                    onChange={(e) => setData('order_date', e.target.value)}
-                    className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg"
-                  />
-                  {errors.order_date && <p className="text-[11px] text-rose-600 mt-1">{errors.order_date}</p>}
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1">Estimasi Tiba</label>
-                  <input
-                    type="date"
-                    value={data.expected_delivery_date}
-                    onChange={(e) => setData('expected_delivery_date', e.target.value)}
-                    className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg"
-                  />
-                  {errors.expected_delivery_date && (
-                    <p className="text-[11px] text-rose-600 mt-1">{errors.expected_delivery_date}</p>
-                  )}
-                </div>
-              </div>
-
-              {/* Items List */}
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <label className="text-xs font-bold text-slate-800">Daftar Item Pembelian *</label>
-                  <button
-                    type="button"
-                    onClick={handleAddItemRow}
-                    className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-700"
-                  >
-                    + Tambah Baris Item
-                  </button>
-                </div>
-
-                {errors.items && <p className="text-[11px] text-rose-600 mb-2">{errors.items}</p>}
-
-                <div className="space-y-2">
-                  {data.items.map((row, idx) => {
-                    const rowSubtotal = (Number(row.qty_ordered) || 0) * (Number(row.unit_price) || 0);
-                    return (
-                      <div
-                        key={idx}
-                        className="grid grid-cols-12 gap-2 items-center bg-slate-50 p-2.5 rounded-lg border border-slate-200"
-                      >
-                        <div className="col-span-12 sm:col-span-4">
-                          <select
-                            value={row.item_id}
-                            onChange={(e) => handleItemChange(idx, 'item_id', e.target.value)}
-                            className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
-                          >
-                            <option value="">Pilih SKU Item</option>
-                            {items.map((i) => (
-                              <option key={i.id} value={i.id}>
-                                [{i.sku}] {i.name}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-
-                        <div className="col-span-4 sm:col-span-2">
-                          <input
-                            type="number"
-                            step="0.01"
-                            min="0.01"
-                            placeholder="Qty"
-                            value={row.qty_ordered}
-                            onChange={(e) => handleItemChange(idx, 'qty_ordered', e.target.value)}
-                            className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-lg font-mono text-right"
-                          />
-                        </div>
-
-                        <div className="col-span-4 sm:col-span-2">
-                          <select
-                            value={row.unit_id}
-                            onChange={(e) => handleItemChange(idx, 'unit_id', e.target.value)}
-                            className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-lg"
-                          >
-                            <option value="">Satuan</option>
-                            {units.map((u) => (
-                              <option key={u.id} value={u.id}>
-                                {u.symbol}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-
-                        <div className="col-span-4 sm:col-span-2">
-                          <input
-                            type="number"
-                            min="0"
-                            placeholder="Harga"
-                            value={row.unit_price}
-                            onChange={(e) => handleItemChange(idx, 'unit_price', e.target.value)}
-                            className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-lg font-mono text-right"
-                          />
-                        </div>
-
-                        <div className="col-span-10 sm:col-span-1 text-right font-mono text-[11px] font-semibold text-slate-700 truncate">
-                          {rowSubtotal.toLocaleString('id-ID')}
-                        </div>
-
-                        <div className="col-span-2 sm:col-span-1 text-right">
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveItemRow(idx)}
-                            disabled={data.items.length === 1}
-                            className="p-1 text-slate-400 hover:text-rose-600 disabled:opacity-30"
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Grand Total Bar */}
-              <div className="flex items-center justify-between bg-indigo-50/70 border border-indigo-100 rounded-lg px-4 py-3">
-                <span className="text-xs font-semibold text-slate-700">Estimasi Grand Total PO</span>
-                <span className="text-sm font-mono font-bold text-indigo-700">{formatRupiah(grandTotal)}</span>
-              </div>
-
-              <div className="pt-4 border-t border-slate-200 flex justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setIsModalOpen(false)}
-                  className="px-4 py-2 border border-slate-300 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={processing}
-                  className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-medium disabled:opacity-50"
-                >
-                  {processing ? 'Menyimpan...' : editingPO ? 'Simpan Perubahan' : 'Simpan Draft PO'}
-                </button>
-              </div>
-            </form>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Supplier *</label>
+            <select
+              value={data.supplier_id}
+              onChange={(e) => setData('supplier_id', e.target.value)}
+              className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-indigo-500"
+            >
+              <option value="">Pilih pemasok tujuan pengadaan</option>
+              {suppliers.map((s) => (
+                <option key={s.id} value={s.id}>
+                  [{s.code}] {s.name}
+                </option>
+              ))}
+            </select>
+            {errors.supplier_id && (
+              <p className="text-[11px] text-rose-600 mt-1">{errors.supplier_id}</p>
+            )}
           </div>
         </div>
-      )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">No. PO *</label>
+            <input
+              type="text"
+              value={data.po_number}
+              onChange={(e) => setData('po_number', e.target.value.toUpperCase())}
+              placeholder="Masukkan nomor dokumen Purchase Order"
+              className="w-full px-3 py-2 text-xs font-mono uppercase bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-indigo-500"
+            />
+            {errors.po_number && (
+              <p className="text-[11px] text-rose-600 mt-1">{errors.po_number}</p>
+            )}
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Tanggal Order *
+            </label>
+            <input
+              type="date"
+              value={data.order_date}
+              onChange={(e) => setData('order_date', e.target.value)}
+              className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-indigo-500"
+            />
+            {errors.order_date && (
+              <p className="text-[11px] text-rose-600 mt-1">{errors.order_date}</p>
+            )}
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Estimasi Tiba
+            </label>
+            <input
+              type="date"
+              value={data.expected_delivery_date}
+              onChange={(e) => setData('expected_delivery_date', e.target.value)}
+              className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg focus:bg-white focus:outline-none focus:border-indigo-500"
+            />
+            {errors.expected_delivery_date && (
+              <p className="text-[11px] text-rose-600 mt-1">{errors.expected_delivery_date}</p>
+            )}
+          </div>
+        </div>
+
+        {/* Items List */}
+        <div>
+          <div className="flex items-center justify-between mb-2">
+            <label className="text-xs font-bold text-slate-800">Daftar Item Pembelian *</label>
+            <button
+              type="button"
+              onClick={handleAddItemRow}
+              className="text-[11px] font-semibold text-indigo-600 hover:text-indigo-700"
+            >
+              + Tambah Baris Item
+            </button>
+          </div>
+
+          {errors.items && <p className="text-[11px] text-rose-600 mb-2">{errors.items}</p>}
+
+          <div className="space-y-2">
+            {data.items.map((row, idx) => {
+              const rowSubtotal = (Number(row.qty_ordered) || 0) * (Number(row.unit_price) || 0);
+              return (
+                <div
+                  key={idx}
+                  className="grid grid-cols-12 gap-2 items-center bg-slate-50 p-2.5 rounded-lg border border-slate-200"
+                >
+                  <div className="col-span-12 sm:col-span-4">
+                    <select
+                      value={row.item_id}
+                      onChange={(e) => handleItemChange(idx, 'item_id', e.target.value)}
+                      className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-500"
+                    >
+                      <option value="">Pilih SKU barang yang dipesan</option>
+                      {items.map((i) => (
+                        <option key={i.id} value={i.id}>
+                          [{i.sku}] {i.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="col-span-4 sm:col-span-2">
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      placeholder="Jumlah"
+                      value={row.qty_ordered}
+                      onChange={(e) => handleItemChange(idx, 'qty_ordered', e.target.value)}
+                      className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-lg font-mono text-right focus:outline-none focus:border-indigo-500"
+                    />
+                  </div>
+
+                  <div className="col-span-4 sm:col-span-2">
+                    <select
+                      value={row.unit_id}
+                      onChange={(e) => handleItemChange(idx, 'unit_id', e.target.value)}
+                      className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-500"
+                    >
+                      <option value="">Pilih satuan</option>
+                      {units.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.symbol}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="col-span-4 sm:col-span-2">
+                    <input
+                      type="number"
+                      min="0"
+                      placeholder="Harga satuan"
+                      value={row.unit_price}
+                      onChange={(e) => handleItemChange(idx, 'unit_price', e.target.value)}
+                      className="w-full px-2 py-1.5 text-xs bg-white border border-slate-300 rounded-lg font-mono text-right focus:outline-none focus:border-indigo-500"
+                    />
+                  </div>
+
+                  <div className="col-span-10 sm:col-span-1 text-right font-mono text-[11px] font-semibold text-slate-700 truncate">
+                    {rowSubtotal.toLocaleString('id-ID')}
+                  </div>
+
+                  <div className="col-span-2 sm:col-span-1 text-right">
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveItemRow(idx)}
+                      disabled={data.items.length === 1}
+                      className="p-1 text-slate-400 hover:text-rose-600 disabled:opacity-30 transition-colors"
+                      title="Hapus baris"
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Grand Total Bar */}
+        <div className="flex items-center justify-between bg-indigo-50/70 border border-indigo-100 rounded-lg px-4 py-3">
+          <span className="text-xs font-semibold text-slate-700">Estimasi Grand Total PO</span>
+          <span className="text-sm font-mono font-bold text-indigo-700">
+            {formatRupiah(grandTotal)}
+          </span>
+        </div>
+      </FormModal>
 
       {/* Modal Detail PO */}
       {viewingPO && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm">
           <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-2xl overflow-hidden max-h-[90vh] flex flex-col">
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50/70">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50/70 shrink-0">
               <div className="flex items-center gap-2.5">
                 <FileText size={16} className="text-indigo-600" />
                 <h2 className="text-sm font-bold text-slate-900 font-mono">{viewingPO.po_number}</h2>
@@ -628,24 +653,31 @@ export default function PurchaseOrdersIndex({
                   {viewingPO.status}
                 </span>
               </div>
-              <button onClick={() => setViewingPO(null)} className="text-slate-400 hover:text-slate-600">
+              <button
+                onClick={() => setViewingPO(null)}
+                className="text-slate-400 hover:text-slate-600 transition-colors"
+              >
                 <X size={18} />
               </button>
             </div>
 
-            <div className="p-6 overflow-y-auto space-y-5 text-xs">
+            <div className="p-6 overflow-y-auto space-y-5 text-xs flex-1">
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 bg-slate-50 p-4 rounded-xl border border-slate-200">
                 <div>
                   <div className="text-[10px] font-bold text-slate-400 uppercase flex items-center gap-1">
                     <Building2 size={11} /> Cabang
                   </div>
-                  <div className="font-semibold text-slate-800 mt-0.5">{viewingPO.branch?.name}</div>
+                  <div className="font-semibold text-slate-800 mt-0.5">
+                    {viewingPO.branch?.name}
+                  </div>
                 </div>
                 <div>
                   <div className="text-[10px] font-bold text-slate-400 uppercase flex items-center gap-1">
                     <Truck size={11} /> Supplier
                   </div>
-                  <div className="font-semibold text-slate-800 mt-0.5">{viewingPO.supplier?.name}</div>
+                  <div className="font-semibold text-slate-800 mt-0.5">
+                    {viewingPO.supplier?.name}
+                  </div>
                 </div>
                 <div>
                   <div className="text-[10px] font-bold text-slate-400 uppercase flex items-center gap-1">
@@ -653,7 +685,9 @@ export default function PurchaseOrdersIndex({
                   </div>
                   <div className="font-semibold text-slate-800 mt-0.5">
                     {formatDateInput(viewingPO.order_date)}
-                    {viewingPO.expected_delivery_date ? ` → ${formatDateInput(viewingPO.expected_delivery_date)}` : ''}
+                    {viewingPO.expected_delivery_date
+                      ? ` → ${formatDateInput(viewingPO.expected_delivery_date)}`
+                      : ''}
                   </div>
                 </div>
               </div>
@@ -672,13 +706,17 @@ export default function PurchaseOrdersIndex({
                     {viewingPO.items?.map((item, idx) => (
                       <tr key={idx}>
                         <td className="py-2.5 px-3">
-                          <span className="font-mono text-[10px] text-slate-400 mr-1.5">[{item.item?.sku}]</span>
+                          <span className="font-mono text-[10px] text-slate-400 mr-1.5">
+                            [{item.item?.sku}]
+                          </span>
                           <span className="font-medium text-slate-800">{item.item?.name}</span>
                         </td>
                         <td className="py-2.5 px-3 text-right font-mono">
                           {Number(item.qty_ordered)} {item.unit?.symbol}
                         </td>
-                        <td className="py-2.5 px-3 text-right font-mono">{formatRupiah(item.unit_price)}</td>
+                        <td className="py-2.5 px-3 text-right font-mono">
+                          {formatRupiah(item.unit_price)}
+                        </td>
                         <td className="py-2.5 px-3 text-right font-mono font-semibold text-slate-900">
                           {formatRupiah(item.subtotal)}
                         </td>
@@ -699,22 +737,25 @@ export default function PurchaseOrdersIndex({
               </div>
             </div>
 
-            <div className="px-6 py-3.5 border-t border-slate-200 bg-slate-50/50 flex justify-between items-center">
+            <div className="px-6 py-3.5 border-t border-slate-200 bg-slate-50/50 flex justify-between items-center shrink-0">
               <div className="text-[11px] text-slate-400">
-                Dibuat oleh: <span className="font-medium text-slate-600">{viewingPO.creator?.name || 'System'}</span>
+                Dibuat oleh:{' '}
+                <span className="font-medium text-slate-600">
+                  {viewingPO.creator?.name || 'System'}
+                </span>
               </div>
               <div className="flex gap-2">
                 {viewingPO.status === 'DRAFT' && (
                   <button
                     onClick={() => handleStatusUpdate(viewingPO, 'ORDERED')}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-sky-600 hover:bg-sky-700 text-white rounded-lg text-xs font-medium"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 bg-sky-600 hover:bg-sky-700 text-white rounded-lg text-xs font-medium transition-colors"
                   >
                     <Send size={13} /> Kirim ke Supplier (ORDERED)
                   </button>
                 )}
                 <button
                   onClick={() => setViewingPO(null)}
-                  className="px-4 py-1.5 border border-slate-300 bg-white rounded-lg text-xs font-medium text-slate-700"
+                  className="px-4 py-1.5 border border-slate-300 bg-white hover:bg-slate-50 rounded-lg text-xs font-medium text-slate-700 transition-colors"
                 >
                   Tutup
                 </button>

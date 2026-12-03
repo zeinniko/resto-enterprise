@@ -69,6 +69,19 @@ class User extends Authenticatable
     }
 
     /**
+     * Relasi ke record pivot penugasan cabang user
+     */
+    public function branchUser()
+    {
+        return $this->hasOne(BranchUser::class);
+    }
+
+    public function branchUsers()
+    {
+        return $this->hasMany(BranchUser::class);
+    }
+
+    /**
      * Profil data pegawai terkait (jika user merupakan karyawan)
      */
     public function employee()

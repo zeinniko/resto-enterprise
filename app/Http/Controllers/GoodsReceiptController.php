@@ -146,6 +146,8 @@ class GoodsReceiptController extends Controller
                     'movement_type'  => 'IN_PURCHASE',
                     'qty'            => $item['qty_received'],
                     'unit_id'        => $item['unit_id'],
+                    'reference_type' => $gr->getMorphClass(),
+                    'reference_id'   => $gr->id,
                     'created_by'     => $userId,
                 ]);
             }
