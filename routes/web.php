@@ -43,27 +43,22 @@ use App\Http\Controllers\WorkShiftController;
 use App\Http\Controllers\AttendanceController;
 use App\Http\Controllers\ServiceChargeController;
 use App\Http\Controllers\PayrollController;
-use App\Http\Controllers\Api\QrOrderController;
+use App\Http\Controllers\QrOrderPageController;
 
-// =========================================================================
-// SELF-ORDERING QR TABLE (Publik - Scan QR Meja Pelanggan)
-// =========================================================================
+// PUBLIC QR TABLE SELF-ORDERING (Tanpa login / auth)
 Route::prefix('qr-order')->name('qr-order.')->group(function () {
-    Route::get('/', [QrOrderController::class, 'index'])->name('index');
-    Route::post('/submit', [QrOrderController::class, 'submitOrder'])->name('submit');
-    Route::get('/{table}', [QrOrderController::class, 'showTable'])->name('table');
+    Route::get('/', [QrOrderPageController::class, 'index'])->name('index');
+    Route::get('/table/{tableIdentifier}', [QrOrderPageController::class, 'showTable'])->name('table');
+    // Route utama sesuai format qr_order_url: http://localhost:8000/qr-order/TBL-X5AYYY
+    Route::get('/{tableIdentifier}', [QrOrderPageController::class, 'showTable'])->name('barcode');
 });
-
-// Alias preview dari menu Platforms Backoffice
-Route::get('/platforms/qr-order', [QrOrderController::class, 'index'])
-    ->name('platforms.qr-order');
 
 // =========================================================================
 // ROUTE TERPROTEKSI (WAJIB LOGIN)
 // =========================================================================
 Route::middleware(['auth'])->group(function () {
     // Root Redirect & Dashboard
-    Route::get('/', fn () => redirect()->route('dashboard'));
+    Route::get('/', fn() => redirect()->route('dashboard'));
     Route::get('/dashboard', [DashboardController::class, 'index'])->name('dashboard');
 
     /* 1. CORE & BRANCHES */
@@ -142,6 +137,12 @@ Route::middleware(['auth'])->group(function () {
     Route::delete('/floors', [FloorTableController::class, 'destroyFloor'])->name('floors.destroy');
     Route::post('/tables', [FloorTableController::class, 'storeTable'])->name('tables.store');
     Route::patch('/tables/{table}/status', [FloorTableController::class, 'updateTableStatus'])->name('tables.update-status');
+    Route::post('/floors/{floor}/layout', [FloorTableController::class, 'updateFloorLayout'])->name('floors.layout.update');
+    Route::post('/floors/{floor}/table-positions', [FloorTableController::class, 'syncTablePositions'])
+        ->name('floors.table-positions.sync');
+    Route::delete('/floors/{floor}/layout', [FloorTableController::class, 'removeFloorLayout'])->name('floors.layout.remove');
+    Route::patch('/tables/{table}/position', [FloorTableController::class, 'updateTablePosition'])->name('tables.position.update');
+    Route::post('/tables/{table}/regenerate-barcode', [FloorTableController::class, 'regenerateBarcode'])->name('tables.barcode.regenerate');
 
     Route::get('/stations', [StationController::class, 'index'])->name('stations.index');
     Route::post('/stations', [StationController::class, 'store'])->name('stations.store');
@@ -245,11 +246,13 @@ Route::middleware(['auth'])->group(function () {
     Route::post('/payrolls', [PayrollController::class, 'store'])->name('payrolls.store');
 
     Route::prefix('platforms')->name('platforms.')->group(function () {
-        Route::get('/pos-app', fn () => Inertia::render('POSCashierView'))->name('pos-app');
-        Route::get('/kiosk-order', fn () => Inertia::render('SelfOrderingKioskView'))->name('kiosk-order');
-        Route::get('/kds-dapur', fn () => Inertia::render('KitchenDisplaySystemView'))->name('kds-dapur');
-        Route::get('/queue-display', fn () => Inertia::render('QueueDisplayView'))->name('queue-display');
+        Route::get('/pos-app', fn() => Inertia::render('POSCashierView'))->name('pos-app');
+        Route::get('/kiosk-order', fn() => Inertia::render('SelfOrderingKioskView'))->name('kiosk-order');
+        Route::get('/kds-dapur', fn() => Inertia::render('KitchenDisplaySystemView'))->name('kds-dapur');
+        Route::get('/queue-display', fn() => Inertia::render('QueueDisplayView'))->name('queue-display');
     });
 });
 
-require __DIR__.'/auth.php';
+
+
+require __DIR__ . '/auth.php';

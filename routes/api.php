@@ -1,8 +1,28 @@
 <?php
 
+use App\Http\Controllers\Api\KdsController;
+use App\Http\Controllers\Api\KioskController;
 use App\Http\Controllers\Api\PosController;
+use App\Http\Controllers\Api\QueueDisplayController;
+use App\Services\OmnichannelPaymentService;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
+use App\Services\ReceiptService;
+use Illuminate\Support\Facades\DB;
+use App\Http\Controllers\Api\QrOrderController;
 
+Route::prefix('qr-order')->middleware('throttle:40,1')->group(function () {
+    Route::get('/table/{tableIdentifier}/active-order', [QrOrderController::class, 'activeOrder']);
+    Route::post('/submit', [QrOrderController::class, 'submitOrder']);
+    Route::post('/submit-open-bill', [QrOrderController::class, 'submitOpenBillOrder']);
+    Route::get('/orders/{orderNumber}/receipt', [QrOrderController::class, 'receipt']);
+    Route::post('/tables/{tableIdentifier}/status', [QrOrderController::class, 'updateTableStatus'])
+        ->middleware('auth');
+});
+
+// =========================================================================
+// 1. PLATFORM KASIR POS (Terproteksi Session Web / Sanctum Token)
+// =========================================================================
 Route::prefix('pos')->group(function () {
     // Autentikasi cepat POS (PIN 6 digit)
     Route::post('/auth/pin-login', [PosController::class, 'pinLogin']);
@@ -43,4 +63,75 @@ Route::prefix('pos')->group(function () {
         Route::post('/petty-cash', [PosController::class, 'storePettyCash']);
         Route::get('/members/lookup', [PosController::class, 'lookupMember']);
     });
+});
+
+// =========================================================================
+// 2. PLATFORM KIOSK SELF-ORDERING (Publik - Layar Sentuh Mandiri)
+// =========================================================================
+Route::prefix('kiosk')->group(function () {
+    Route::get('/bootstrap', [KioskController::class, 'bootstrap']);
+    Route::get('/menu-catalog', [KioskController::class, 'menuCatalog']);
+    Route::post('/orders', [KioskController::class, 'submitOrder']);
+    Route::get('/orders/{orderNumber}/status', [KioskController::class, 'orderStatus']);
+});
+Route::get('/kiosk/orders/{orderNumber}/receipt', [KioskController::class, 'receipt'])
+    ->middleware('throttle:60,1');
+
+// =========================================================================
+// 3. PLATFORM KITCHEN DISPLAY SYSTEM / KDS DAPUR (Monitor Dapur & Bar)
+// =========================================================================
+Route::prefix('kds')->group(function () {
+    Route::get('/bootstrap', [KdsController::class, 'bootstrap']);
+    Route::get('/orders', [KdsController::class, 'orders']);
+    Route::patch('/order-items/{orderItem}/status', [KdsController::class, 'updateItemStatus']);
+    Route::post('/orders/{order}/bump', [KdsController::class, 'bumpOrder']);
+    Route::post('/order-items/{orderItem}/recall', [KdsController::class, 'recallItem']);
+    Route::get('/orders/{order}/ticket', [KdsController::class, 'kitchenTicket']);
+
+});
+Route::get('/pos/orders/{order}/reprint-receipt', [PosController::class, 'reprintReceipt']);
+
+// =========================================================================
+// 4. PLATFORM MONITOR ANTREAN / QUEUE DISPLAY (TV Area Tunggu & Counter)
+// =========================================================================
+Route::prefix('queue')->group(function () {
+    Route::get('/bootstrap', [QueueDisplayController::class, 'bootstrap']);
+    Route::get('/active', [QueueDisplayController::class, 'active']);
+    Route::post('/orders/{order}/collected', [QueueDisplayController::class, 'markCollected']);
+    Route::post('/orders/{order}/recall', [QueueDisplayController::class, 'recall']);
+});
+
+
+Route::post('/payments/midtrans/webhook', function (Request $request, OmnichannelPaymentService $paymentService) {
+    try {
+        $result = $paymentService->handleMidtransWebhook($request->all());
+        return response()->json(['success' => true, 'data' => $result]);
+    } catch (\RuntimeException $e) {
+        return response()->json(['success' => false, 'message' => $e->getMessage()], 400);
+    }
+});
+
+Route::post('/payments/midtrans/{orderNumber}/sync', function (string $orderNumber, OmnichannelPaymentService $paymentService) {
+    try {
+        $result = $paymentService->syncMidtransTransactionStatus($orderNumber);
+        return response()->json(['success' => true, 'data' => $result]);
+    } catch (\RuntimeException $e) {
+        return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
+    }
+});
+
+
+Route::get('/payments/receipt/{orderNumber}', function (string $orderNumber, ReceiptService $receiptService) {
+    $order = DB::table('orders')->where('order_number', $orderNumber)->first();
+    if (!$order || $order->status !== 'PAID') {
+        return response()->json([
+            'success' => false,
+            'message' => 'E-Receipt hanya tersedia untuk pesanan yang sudah lunas.',
+        ], 404);
+    }
+
+    return response()->json([
+        'success' => true,
+        'data'    => $receiptService->buildCustomerReceipt((int) $order->id, '80mm'),
+    ]);
 });

@@ -1,5 +1,6 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { Head, Link, router, usePage } from '@inertiajs/react';
+import axios from 'axios';
 import {
   ChevronRight,
   Plus,
@@ -18,7 +19,26 @@ import {
   Send,
   AlertCircle,
   User,
+  Lock,
+  Loader2,
+  RefreshCw,
 } from 'lucide-react';
+
+declare global {
+  interface Window {
+    snap?: {
+      pay: (
+        snapToken: string,
+        callbacks?: {
+          onSuccess?: (result: unknown) => void;
+          onPending?: (result: unknown) => void;
+          onError?: (result: unknown) => void;
+          onClose?: () => void;
+        }
+      ) => void;
+    };
+  }
+}
 
 interface MenuExtra {
   id: number;
@@ -30,6 +50,7 @@ interface MenuItem {
   id: number;
   code: string;
   name: string;
+  category_name?: string;
   description: string;
   price: number;
   is_popular: boolean;
@@ -92,6 +113,7 @@ interface PageProps {
     service_charge_rate: number;
   };
   table: TableInfo | null;
+  isQrLocked?: boolean;
   availableTables: TableInfo[];
   menus: MenuItem[];
   packages: MenuPackage[];
@@ -104,6 +126,7 @@ const formatRupiah = (val: number) =>
 export default function SelfOrderingQRView({
   branch,
   table,
+  isQrLocked = false,
   availableTables = [],
   menus = [],
   packages = [],
@@ -129,6 +152,34 @@ export default function SelfOrderingQRView({
   const [isCartSheetOpen, setIsCartSheetOpen] = useState(false);
   const [isBillSheetOpen, setIsBillSheetOpen] = useState(false);
   const [orderSentBanner, setOrderSentBanner] = useState(false);
+  const [payingMidtrans, setPayingMidtrans] = useState(false);
+
+  const isStaff = Boolean(props?.auth?.user);
+  const [updatingTableStatus, setUpdatingTableStatus] = useState(false);
+
+  const handleStaffTableStatus = async (nextStatus: 'CLEANING' | 'AVAILABLE') => {
+    if (!table) return;
+    setUpdatingTableStatus(true);
+    try {
+      await axios.post(`/api/qr-order/tables/${table.id}/status`, {
+        status: nextStatus,
+      });
+      router.reload({ only: ['table', 'activeOrder'] });
+    } catch (err: any) {
+      alert(err?.response?.data?.message || 'Gagal memperbarui status meja.');
+    } finally {
+      setUpdatingTableStatus(false);
+    }
+  };
+
+  // Auto-refresh status pesanan aktif setiap 12 detik agar status masak KDS terupdate di HP pelanggan
+  useEffect(() => {
+    if (!activeOrder) return;
+    const interval = setInterval(() => {
+      router.reload({ only: ['activeOrder', 'table'] });
+    }, 12000);
+    return () => clearInterval(interval);
+  }, [activeOrder?.id]);
 
   // =========================================================================
   // LOGIKA KERANJANG & KALKULASI
@@ -217,7 +268,7 @@ export default function SelfOrderingQRView({
   const cartGrandTotal = cartSubtotal + estServiceCharge + estTax;
 
   // =========================================================================
-  // KIRIM PESANAN KE DAPUR
+  // KIRIM PESANAN KE DAPUR (OPEN BILL MEJA)
   // =========================================================================
   const handleSubmitOrder = (e: React.FormEvent) => {
     e.preventDefault();
@@ -225,7 +276,7 @@ export default function SelfOrderingQRView({
 
     setSubmitting(true);
     router.post(
-      route('qr-order.submit'),
+      '/qr-order/submit',
       {
         branch_id: branch.id,
         table_id: table.id,
@@ -248,6 +299,41 @@ export default function SelfOrderingQRView({
         onFinish: () => setSubmitting(false),
       }
     );
+  };
+
+  // =========================================================================
+  // BAYAR LANGSUNG TAGIHAN MEJA VIA MIDTRANS SNAP (OPSIONAL)
+  // =========================================================================
+  const handlePayActiveBillMidtrans = async () => {
+    if (!activeOrder) return;
+    setPayingMidtrans(true);
+    try {
+      const res = await axios.post(
+        `/api/payments/midtrans/order/${activeOrder.order_number}`
+      );
+      const { snap_token, redirect_url, client_key } = res.data?.data || {};
+
+      if (window.snap && snap_token) {
+        window.snap.pay(snap_token, {
+          onSuccess: async () => {
+            await axios.post(`/api/payments/midtrans/${activeOrder.order_number}/sync`);
+            setIsBillSheetOpen(false);
+            router.reload();
+          },
+        });
+      } else if (redirect_url) {
+        window.open(redirect_url, '_blank', 'noopener,noreferrer');
+      } else if (client_key) {
+        alert('Token Midtrans berhasil dibuat. Silakan selesaikan pembayaran.');
+      }
+    } catch (err: any) {
+      alert(
+        err?.response?.data?.message ||
+          'Pembayaran online belum aktif. Silakan lakukan pembayaran langsung di kasir.'
+      );
+    } finally {
+      setPayingMidtrans(false);
+    }
   };
 
   // =========================================================================
@@ -297,9 +383,50 @@ export default function SelfOrderingQRView({
     }
   };
 
+  // Tampilan fallback jika QR meja tidak valid / belum terdaftar
+  if (!table) {
+    return (
+      <div className="max-w-md mx-auto min-h-screen bg-slate-50 flex flex-col items-center justify-center p-6 text-center font-sans">
+        <Head title="QR Meja Tidak Ditemukan" />
+        <div className="w-16 h-16 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center mb-4">
+          <QrCode size={32} />
+        </div>
+        <h1 className="text-lg font-extrabold text-slate-900">
+          QR Meja Tidak Valid
+        </h1>
+        <p className="text-xs text-slate-500 mt-1 max-w-xs">
+          Silakan scan ulang stiker QR Code yang tersedia di meja Anda atau hubungi staf restoran kami.
+        </p>
+        {availableTables.length > 0 && (
+          <div className="mt-6 w-full max-w-xs">
+            <label className="block text-[11px] font-bold text-slate-600 mb-1.5">
+              Atau pilih meja Anda secara manual:
+            </label>
+            <select
+              defaultValue=""
+              onChange={(e) => {
+                if (e.target.value) router.visit(`/qr-order/table/${e.target.value}`);
+              }}
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-800"
+            >
+              <option value="" disabled>
+                -- Pilih Nomor Meja --
+              </option>
+              {availableTables.map((t) => (
+                <option key={t.id} value={t.id}>
+                  Meja {t.number} ({t.floor_name})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div className="max-w-md mx-auto min-h-screen bg-slate-50 text-slate-900 flex flex-col font-sans shadow-2xl relative border-x border-slate-200">
-      <Head title={`QR Order - ${table ? `Meja ${table.number}` : branch.name}`} />
+      <Head title={`QR Order - Meja ${table.number} (${branch.name})`} />
 
       {/* =====================================================================
           HEADER MOBILE QR
@@ -317,18 +444,18 @@ export default function SelfOrderingQRView({
               <ArrowLeft size={16} />
             </Link>
           ) : (
-            <span className="text-[11px] font-bold uppercase tracking-wider text-indigo-200">
-              Self-Order
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-indigo-200">
+              <Utensils size={12} /> Dine-In Self Order
             </span>
           )}
 
-          {/* Badge Meja + Switcher */}
-          <div className="flex items-center gap-1.5 bg-white/15 backdrop-blur-md border border-white/20 px-3 py-1.5 rounded-full">
+          {/* Badge Meja Hasil Scan QR */}
+          <div className="flex items-center gap-1.5 bg-white/15 backdrop-blur-md border border-white/25 px-3 py-1.5 rounded-full">
             <QrCode size={13} className="text-amber-300" />
-            {availableTables.length > 1 ? (
+            {!isQrLocked && availableTables.length > 1 ? (
               <select
-                value={table?.id || ''}
-                onChange={(e) => router.visit(route('qr-order.table', e.target.value))}
+                value={table.id}
+                onChange={(e) => router.visit(`/qr-order/table/${e.target.value}`)}
                 className="bg-transparent text-[11px] font-bold text-white focus:outline-none cursor-pointer"
               >
                 {availableTables.map((t) => (
@@ -338,8 +465,9 @@ export default function SelfOrderingQRView({
                 ))}
               </select>
             ) : (
-              <span className="text-[11px] font-bold">
-                {table ? `MEJA ${table.number} - ${table.floor_name.toUpperCase()}` : 'DINE IN'}
+              <span className="text-[11px] font-extrabold tracking-wide flex items-center gap-1">
+                MEJA {table.number} • {table.floor_name.toUpperCase()}
+                {isQrLocked && <Lock size={10} className="text-amber-300" />}
               </span>
             )}
           </div>
@@ -348,7 +476,7 @@ export default function SelfOrderingQRView({
         <div className="relative z-10">
           <h1 className="text-xl font-extrabold tracking-tight">{branch.name}</h1>
           <p className="text-xs text-indigo-100 mt-0.5">
-            Pesan langsung dari meja Anda tanpa perlu mengantre di kasir.
+            Scan berhasil! Pesan langsung dari <strong>Meja {table.number}</strong> tanpa antre di kasir.
           </p>
         </div>
 
@@ -372,8 +500,49 @@ export default function SelfOrderingQRView({
           <div>
             <p className="font-bold">Pesanan Terkirim ke Dapur!</p>
             <p className="text-[11px] text-emerald-700 mt-0.5">
-              Tim dapur kami sedang menyiapkan hidangan Anda.
+              Tim dapur kami sedang menyiapkan hidangan untuk Meja {table.number}.
             </p>
+          </div>
+        </div>
+      )}
+
+      {/* Panel Khusus Karyawan / Cleaning (Otomatis muncul jika login & scan QR meja) */}
+      {isStaff && (
+        <div className="mx-4 mt-4 p-3.5 rounded-2xl bg-slate-900 text-white border border-slate-700 shadow-md space-y-2.5">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-extrabold text-amber-400">
+              Mode Karyawan • Meja {table.number}
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                table.status === 'AVAILABLE'
+                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                  : table.status === 'CLEANING'
+                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                  : 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
+              }`}
+            >
+              {table.status}
+            </span>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={updatingTableStatus || table.status === 'CLEANING'}
+              onClick={() => handleStaffTableStatus('CLEANING')}
+              className="py-2 px-3 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-extrabold text-[11px] transition-colors"
+            >
+              Perlu Bersihkan
+            </button>
+            <button
+              type="button"
+              disabled={updatingTableStatus || table.status === 'AVAILABLE'}
+              onClick={() => handleStaffTableStatus('AVAILABLE')}
+              className="py-2 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-extrabold text-[11px] transition-colors"
+            >
+              Meja Bersih (Reset)
+            </button>
           </div>
         </div>
       )}
@@ -400,14 +569,15 @@ export default function SelfOrderingQRView({
               <div>
                 <div className="flex items-center gap-1.5">
                   <span className="text-xs font-extrabold text-amber-950">
-                    Tagihan Meja Aktif
+                    Pesanan & Tagihan Meja {table.number}
                   </span>
                   <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-amber-200/70 text-amber-900">
                     {activeOrder.items.length} item
                   </span>
                 </div>
                 <p className="text-[11px] text-amber-800 mt-0.5">
-                  Total sementara: <strong className="font-mono">{formatRupiah(activeOrder.grand_total)}</strong>
+                  Total sementara:{' '}
+                  <strong className="font-mono">{formatRupiah(activeOrder.grand_total)}</strong>
                 </p>
               </div>
             </div>
@@ -444,7 +614,6 @@ export default function SelfOrderingQRView({
           DAFTAR PAKET & MENU
          ===================================================================== */}
       <div className="flex-1 p-4 space-y-3.5 pb-28">
-        {/* Paket Combo */}
         {filteredPackages.map((pkg) => (
           <div
             key={`pkg-${pkg.id}`}
@@ -475,7 +644,6 @@ export default function SelfOrderingQRView({
           </div>
         ))}
 
-        {/* Menu Reguler */}
         {filteredMenus.map((item) => {
           const qtyInCart = cart
             .filter((c) => c.menu_item_id === item.id)
@@ -685,7 +853,7 @@ export default function SelfOrderingQRView({
               <div>
                 <h3 className="font-bold text-sm text-slate-900">Konfirmasi Pesanan Meja</h3>
                 <p className="text-[11px] text-slate-500">
-                  {table ? `Meja ${table.number} (${table.floor_name})` : 'Dine In'}
+                  Meja {table.number} ({table.floor_name})
                 </p>
               </div>
               <button
@@ -698,7 +866,6 @@ export default function SelfOrderingQRView({
             </div>
 
             <div className="p-5 overflow-y-auto space-y-4 flex-1 text-xs">
-              {/* Input Nama Pelanggan (Opsional) */}
               <div>
                 <label className="block font-bold text-slate-700 mb-1.5">
                   Nama Pemesan (Opsional)
@@ -709,13 +876,12 @@ export default function SelfOrderingQRView({
                     type="text"
                     value={customerName}
                     onChange={(e) => setCustomerName(e.target.value)}
-                    placeholder="Contoh: Budi / Meja 8"
+                    placeholder={`Contoh: Budi / Meja ${table.number}`}
                     className="w-full pl-9 pr-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:border-indigo-500"
                   />
                 </div>
               </div>
 
-              {/* Daftar Item di Keranjang */}
               <div className="space-y-3 divide-y divide-slate-100">
                 {cart.map((item) => {
                   const unitTotal = getItemUnitTotal(item);
@@ -769,7 +935,6 @@ export default function SelfOrderingQRView({
                 })}
               </div>
 
-              {/* Rincian Biaya */}
               <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-1.5">
                 <div className="flex justify-between text-slate-600">
                   <span>Subtotal Menu</span>
@@ -808,7 +973,7 @@ export default function SelfOrderingQRView({
                 <span>{submitting ? 'Mengirim ke Dapur...' : 'Kirim Pesanan ke Dapur'}</span>
               </button>
               <p className="text-[10px] text-center text-slate-400 mt-2">
-                Pembayaran dilakukan di kasir setelah selesai bersantap.
+                Pesanan langsung masuk ke dapur. Anda bisa tambah menu kapan saja.
               </p>
             </div>
           </form>
@@ -825,16 +990,26 @@ export default function SelfOrderingQRView({
               <div>
                 <h3 className="font-bold text-sm text-slate-900">Status Pesanan & Tagihan</h3>
                 <p className="text-[11px] font-mono text-indigo-600 font-bold">
-                  {activeOrder.order_number}
+                  {activeOrder.order_number} • Meja {table.number}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setIsBillSheetOpen(false)}
-                className="p-1.5 rounded-full bg-slate-100 text-slate-500 hover:text-slate-800"
-              >
-                <X size={16} />
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => router.reload({ only: ['activeOrder'] })}
+                  className="p-1.5 rounded-full bg-slate-100 text-slate-500 hover:text-slate-800"
+                  title="Refresh Status Masak"
+                >
+                  <RefreshCw size={14} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsBillSheetOpen(false)}
+                  className="p-1.5 rounded-full bg-slate-100 text-slate-500 hover:text-slate-800"
+                >
+                  <X size={16} />
+                </button>
+              </div>
             </div>
 
             <div className="p-5 overflow-y-auto space-y-3 flex-1 text-xs">
@@ -884,10 +1059,27 @@ export default function SelfOrderingQRView({
               </div>
             </div>
 
-            <div className="p-4 bg-slate-50 border-t border-slate-200 shrink-0 text-center">
+            <div className="p-4 bg-slate-50 border-t border-slate-200 shrink-0 space-y-2.5">
+              <button
+                type="button"
+                disabled={payingMidtrans}
+                onClick={handlePayActiveBillMidtrans}
+                className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-extrabold text-xs rounded-2xl shadow flex items-center justify-center gap-2"
+              >
+                {payingMidtrans ? (
+                  <>
+                    <Loader2 size={15} className="animate-spin" /> Menghubungkan Midtrans...
+                  </>
+                ) : (
+                  <>
+                    <QrCode size={15} /> Bayar Sekarang via QRIS / Midtrans
+                  </>
+                )}
+              </button>
+
               <p className="text-[11px] text-slate-500 flex items-center justify-center gap-1.5">
                 <Clock size={13} className="text-indigo-600" />
-                Tunjukkan nomor meja <strong>{table?.number}</strong> ke kasir saat pembayaran.
+                Atau tunjukkan nomor meja <strong>{table.number}</strong> ke kasir saat selesai.
               </p>
             </div>
           </div>

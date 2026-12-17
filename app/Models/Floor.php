@@ -12,7 +12,25 @@ class Floor extends Model
     protected $fillable = [
         'branch_id',
         'name',
+        'layout_image',
     ];
+
+    protected $appends = [
+        'layout_image_url',
+    ];
+
+    public function getLayoutImageUrlAttribute(): ?string
+    {
+        if (!$this->layout_image) {
+            return null;
+        }
+
+        if (str_starts_with($this->layout_image, 'http://') || str_starts_with($this->layout_image, 'https://')) {
+            return $this->layout_image;
+        }
+
+        return '/storage/' . ltrim($this->layout_image, '/');
+    }
 
     public function branch()
     {
@@ -21,6 +39,6 @@ class Floor extends Model
 
     public function tables()
     {
-        return $this->hasMany(Table::class);
+        return $this->hasMany(Table::class)->orderBy('id');
     }
 }

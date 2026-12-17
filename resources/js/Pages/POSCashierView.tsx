@@ -173,6 +173,51 @@ export default function POSCashierView() {
   const [receiptResult, setReceiptResult] = useState<any | null>(null);
   const [toastMessage, setToastMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
+  const [kitchenTicket, setKitchenTicket] = useState<any | null>(null);
+  const [loadingPrint, setLoadingPrint] = useState(false);
+
+  const handlePrintKitchenTicket = async (orderId: number, stationId?: number, reprint = true) => {
+    try {
+      setLoadingPrint(true);
+      const res = await axios.get(`/api/kds/orders/${orderId}/ticket`, {
+        params: {
+          station_id: stationId || undefined,
+          paper: '80mm',
+          reprint: reprint ? 1 : 0,
+        },
+      });
+      setKitchenTicket(res.data?.data || null);
+    } catch (err: any) {
+      showToast('error', err?.response?.data?.message || 'Gagal memuat tiket dapur.');
+    } finally {
+      setLoadingPrint(false);
+    }
+  };
+
+  const handleReprintCustomerReceipt = async (orderId: number) => {
+    try {
+      setLoadingPrint(true);
+      const res = await axios.get(`/api/pos/orders/${orderId}/reprint-receipt`, {
+        params: { paper: '80mm' },
+      });
+      const r = res.data?.data;
+      if (r) {
+        setReceiptResult({
+          order: { order_number: r.transaction?.order_number },
+          payment_method: r.payment?.method_label || 'LUNAS',
+          grand_total: r.totals?.grand_total || 0,
+          amount_paid: r.payment?.amount_paid || r.totals?.grand_total || 0,
+          change_amount: r.payment?.change_given || 0,
+          is_reprint: true,
+        });
+      }
+    } catch (err: any) {
+      showToast('error', err?.response?.data?.message || 'Gagal memuat struk reprint.');
+    } finally {
+      setLoadingPrint(false);
+    }
+  };
+
   const showToast = (type: 'success' | 'error', text: string) => {
     setToastMessage({ type, text });
     setTimeout(() => setToastMessage(null), 4000);
@@ -582,11 +627,10 @@ export default function POSCashierView() {
       {/* Toast Notification */}
       {toastMessage && (
         <div
-          className={`fixed top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl shadow-lg border text-xs font-semibold flex items-center gap-2 ${
-            toastMessage.type === 'success'
+          className={`fixed top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl shadow-lg border text-xs font-semibold flex items-center gap-2 ${toastMessage.type === 'success'
               ? 'bg-emerald-600 text-white border-emerald-500'
               : 'bg-rose-600 text-white border-rose-500'
-          }`}
+            }`}
         >
           <AlertCircle size={15} />
           <span>{toastMessage.text}</span>
@@ -688,11 +732,10 @@ export default function POSCashierView() {
               <button
                 key={tab.key}
                 onClick={() => setActiveTab(tab.key as any)}
-                className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all ${
-                  activeTab === tab.key
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all ${activeTab === tab.key
                     ? 'bg-indigo-600 text-white shadow-sm shadow-indigo-200'
                     : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                }`}
+                  }`}
               >
                 {tab.label}
               </button>
@@ -781,11 +824,10 @@ export default function POSCashierView() {
                       key={product.id}
                       onClick={() => handleMenuClick(product)}
                       disabled={!product.is_in_stock}
-                      className={`bg-white border rounded-2xl p-4 text-left flex flex-col justify-between transition-all group shadow-sm ${
-                        product.is_in_stock
+                      className={`bg-white border rounded-2xl p-4 text-left flex flex-col justify-between transition-all group shadow-sm ${product.is_in_stock
                           ? 'hover:border-indigo-500 border-slate-200 active:scale-95'
                           : 'opacity-55 border-slate-200 cursor-not-allowed'
-                      }`}
+                        }`}
                     >
                       <div>
                         <div className="flex items-center justify-between gap-1">
@@ -794,13 +836,12 @@ export default function POSCashierView() {
                           </span>
                           {product.available_portions !== null && (
                             <span
-                              className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
-                                product.available_portions > 5
+                              className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${product.available_portions > 5
                                   ? 'bg-emerald-50 text-emerald-700'
                                   : product.available_portions > 0
-                                  ? 'bg-amber-50 text-amber-700'
-                                  : 'bg-rose-50 text-rose-700'
-                              }`}
+                                    ? 'bg-amber-50 text-amber-700'
+                                    : 'bg-rose-50 text-rose-700'
+                                }`}
                             >
                               {product.available_portions > 0
                                 ? `Sisa ${product.available_portions} porsi`
@@ -862,11 +903,10 @@ export default function POSCashierView() {
                 setOrderType('DINE_IN');
                 setSelectedSalesModeCode('DINE_IN');
               }}
-              className={`py-1.5 rounded-lg flex items-center justify-center gap-1 transition-all ${
-                orderType === 'DINE_IN'
+              className={`py-1.5 rounded-lg flex items-center justify-center gap-1 transition-all ${orderType === 'DINE_IN'
                   ? 'bg-white text-indigo-600 shadow-sm'
                   : 'text-slate-600 hover:text-slate-900'
-              }`}
+                }`}
             >
               <Utensils size={13} /> Dine In
             </button>
@@ -877,11 +917,10 @@ export default function POSCashierView() {
                 setSelectedSalesModeCode('TAKE_AWAY');
                 setSelectedTable(null);
               }}
-              className={`py-1.5 rounded-lg flex items-center justify-center gap-1 transition-all ${
-                orderType === 'TAKE_AWAY'
+              className={`py-1.5 rounded-lg flex items-center justify-center gap-1 transition-all ${orderType === 'TAKE_AWAY'
                   ? 'bg-white text-indigo-600 shadow-sm'
                   : 'text-slate-600 hover:text-slate-900'
-              }`}
+                }`}
             >
               <ShoppingBag size={13} /> Take Away
             </button>
@@ -893,11 +932,10 @@ export default function POSCashierView() {
                 if (agg) setSelectedSalesModeCode(agg.code);
                 setSelectedTable(null);
               }}
-              className={`py-1.5 rounded-lg flex items-center justify-center gap-1 transition-all ${
-                orderType === 'DELIVERY_AGGREGATOR'
+              className={`py-1.5 rounded-lg flex items-center justify-center gap-1 transition-all ${orderType === 'DELIVERY_AGGREGATOR'
                   ? 'bg-white text-indigo-600 shadow-sm'
                   : 'text-slate-600 hover:text-slate-900'
-              }`}
+                }`}
             >
               <Truck size={13} /> Delivery
             </button>
@@ -908,11 +946,10 @@ export default function POSCashierView() {
             <button
               type="button"
               onClick={() => setIsTableModalOpen(true)}
-              className={`w-full px-3 py-2 rounded-xl border text-xs font-semibold flex items-center justify-between transition-colors ${
-                selectedTable
+              className={`w-full px-3 py-2 rounded-xl border text-xs font-semibold flex items-center justify-between transition-colors ${selectedTable
                   ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
                   : 'bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100'
-              }`}
+                }`}
             >
               <span>
                 {selectedTable
@@ -1090,11 +1127,10 @@ export default function POSCashierView() {
                   key={m.key}
                   type="button"
                   onClick={() => setPaymentMethod(m.key as any)}
-                  className={`flex flex-col items-center justify-center p-2 rounded-xl border text-xs font-semibold gap-1 transition-all ${
-                    active
+                  className={`flex flex-col items-center justify-center p-2 rounded-xl border text-xs font-semibold gap-1 transition-all ${active
                       ? 'bg-indigo-50 border-indigo-500 text-indigo-700 shadow-sm'
                       : 'bg-white hover:bg-slate-100 border-slate-200 text-slate-700'
-                  }`}
+                    }`}
                 >
                   <Icon size={16} className={m.color} />
                   {m.label}
@@ -1229,20 +1265,18 @@ export default function POSCashierView() {
                             setSelectedTable(t);
                             setIsTableModalOpen(false);
                           }}
-                          className={`p-3 rounded-xl border text-left transition-all ${
-                            isAvailable
+                          className={`p-3 rounded-xl border text-left transition-all ${isAvailable
                               ? 'bg-emerald-50/60 border-emerald-200 hover:border-indigo-500 text-slate-800'
                               : 'bg-rose-50/70 border-rose-200 text-slate-400 cursor-not-allowed'
-                          }`}
+                            }`}
                         >
                           <div className="font-mono font-bold text-sm">{t.number}</div>
                           <div className="text-[10px] mt-0.5">Kapasitas: {t.capacity} org</div>
                           <span
-                            className={`inline-block mt-1.5 px-1.5 py-0.5 rounded text-[9px] font-bold ${
-                              isAvailable
+                            className={`inline-block mt-1.5 px-1.5 py-0.5 rounded text-[9px] font-bold ${isAvailable
                                 ? 'bg-emerald-100 text-emerald-700'
                                 : 'bg-rose-100 text-rose-700'
-                            }`}
+                              }`}
                           >
                             {t.status}
                           </span>
@@ -1364,10 +1398,28 @@ export default function POSCashierView() {
                         <span className="font-semibold text-amber-700">{ord.status}</span>
                       </div>
                     </div>
-                    <div className="text-right flex items-center gap-3">
-                      <span className="font-mono font-bold text-slate-900">
+                    <div className="text-right flex items-center gap-2">
+                      <span className="font-mono font-bold text-slate-900 mr-1">
                         {formatRupiah(ord.grand_total)}
                       </span>
+                      <button
+                        type="button"
+                        disabled={loadingPrint}
+                        onClick={() => handlePrintKitchenTicket(ord.id, undefined, true)}
+                        title="Cetak Ulang Tiket Dapur / Kitchen Checker"
+                        className="p-1.5 bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 rounded-lg"
+                      >
+                        <Printer size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={loadingPrint}
+                        onClick={() => handleReprintCustomerReceipt(ord.id)}
+                        title="Reprint Struk Pelanggan / Kiosk"
+                        className="px-2 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg font-bold text-[10px]"
+                      >
+                        Reprint
+                      </button>
                       <button
                         onClick={() => handleLoadActiveOrder(ord.id)}
                         className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-bold text-[11px]"
@@ -1432,6 +1484,78 @@ export default function POSCashierView() {
                 className="flex-1 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold"
               >
                 Transaksi Baru
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================================
+          MODAL 6: PREVIEW & CETAK TIKET DAPUR (KITCHEN CHECKER)
+         ===================================================================== */}
+      {kitchenTicket && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-sm overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+              <h3 className="font-bold text-sm text-slate-900">Tiket Dapur (Kitchen Checker)</h3>
+              <button onClick={() => setKitchenTicket(null)} className="text-slate-400 hover:text-slate-700">
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="p-4 bg-slate-100">
+              <div
+                id="kitchen-checker-print"
+                className="w-full max-w-[300px] mx-auto bg-white p-4 font-mono text-xs text-black space-y-2 border border-dashed border-slate-400 rounded-xl"
+              >
+                <div className="text-center border-b-2 border-dashed border-black pb-2">
+                  <p className="text-sm font-black uppercase">{kitchenTicket.ticket_title}</p>
+                  <p className="text-2xl font-black my-0.5">#{kitchenTicket.transaction.queue_code}</p>
+                  <p className="font-bold">
+                    {kitchenTicket.transaction.order_type_label}
+                    {kitchenTicket.transaction.table_number
+                      ? ` • MEJA ${kitchenTicket.transaction.table_number}`
+                      : ''}
+                    {' • '}
+                    {kitchenTicket.transaction.channel}
+                  </p>
+                  <p className="text-[10px]">{kitchenTicket.transaction.created_at}</p>
+                </div>
+
+                <div className="space-y-2 py-1 border-b-2 border-dashed border-black">
+                  {kitchenTicket.items.map((item: any) => (
+                    <div key={item.id} className="leading-tight">
+                      <p className="text-sm font-black">
+                        {item.qty}x {item.menu_name}
+                      </p>
+                      {item.notes && (
+                        <p className="text-[11px] font-bold pl-4">* {item.notes}</p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                <div className="flex justify-between text-[10px] font-bold pt-1">
+                  <span>TOTAL QTY: {kitchenTicket.total_qty}</span>
+                  <span>{kitchenTicket.transaction.order_number}</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 bg-white border-t border-slate-200 flex gap-2">
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="flex-1 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5"
+              >
+                <Printer size={14} /> Cetak Tiket
+              </button>
+              <button
+                type="button"
+                onClick={() => setKitchenTicket(null)}
+                className="flex-1 py-2 border border-slate-300 rounded-xl text-xs font-bold text-slate-700"
+              >
+                Tutup
               </button>
             </div>
           </div>
