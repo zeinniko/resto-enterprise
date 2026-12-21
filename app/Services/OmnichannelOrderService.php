@@ -9,6 +9,7 @@ use Illuminate\Support\Str;
 use RuntimeException;
 
 use App\Exceptions\OutOfStockException;
+use Illuminate\Support\Facades\Schema;
 
 class OmnichannelOrderService
 {
@@ -792,7 +793,7 @@ class OmnichannelOrderService
                 'unit_price'     => $unitPrice,
                 'qty'            => $qty,
                 'subtotal'       => $subtotal,
-                'notes'          => $combinedNote !== '' ? $combinedNote : null,
+                'notes'          => $combinedNote !== '' ? mb_substr($combinedNote, 0, 255) : null,
                 'kitchen_status' => 'PENDING',
                 'created_at'     => $now,
                 'updated_at'     => $now,
@@ -832,10 +833,22 @@ class OmnichannelOrderService
         $discountAmount = min($subtotal, round($discountAmount, 2));
         $netSubtotal = max(0, $subtotal - $discountAmount);
 
+        $hasScCol = Schema::hasColumn('branches', 'service_charge_rate');
+        $hasTaxCol = Schema::hasColumn('branches', 'tax_rate');
+
+        $branch = ($hasScCol || $hasTaxCol)
+            ? DB::table('branches')->where('id', $order->branch_id)->first()
+            : null;
+
         $scRate = $order->order_type === 'DINE_IN'
-            ? (float) config('pos.service_charge_rate', 5)
+            ? (float) ($hasScCol && $branch && $branch->service_charge_rate !== null
+                ? $branch->service_charge_rate
+                : config('pos.service_charge_rate', 5))
             : 0.0;
-        $taxRate = (float) config('pos.tax_rate', 10);
+
+        $taxRate = (float) ($hasTaxCol && $branch && $branch->tax_rate !== null
+            ? $branch->tax_rate
+            : config('pos.tax_rate', 10));
 
         $serviceCharge = round($netSubtotal * ($scRate / 100), 2);
         $taxAmount = round(($netSubtotal + $serviceCharge) * ($taxRate / 100), 2);

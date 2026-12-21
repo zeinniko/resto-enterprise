@@ -6,11 +6,12 @@ use Database\Factories\UserFactory;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
+use Laravel\Sanctum\HasApiTokens;
 
 class User extends Authenticatable
 {
     /** @use HasFactory<UserFactory> */
-    use HasFactory, Notifiable;
+    use HasApiTokens, HasFactory, Notifiable;
 
     /**
      * The attributes that are mass assignable.
@@ -54,6 +55,27 @@ class User extends Authenticatable
         ];
     }
 
+    /*
+    |--------------------------------------------------------------------------
+    | Authorization Helpers
+    |--------------------------------------------------------------------------
+    */
+
+    public function isSupervisor(): bool
+    {
+        $supervisorRoles = array_map(
+            'strtoupper',
+            (array) config('pos.supervisor_roles', ['SUPER_ADMIN', 'BRANCH_MANAGER'])
+        );
+
+        return in_array(strtoupper((string) $this->role), $supervisorRoles, true);
+    }
+
+    public function canAccessBranch(int $branchId): bool
+    {
+        return $this->branches()->where('branches.id', $branchId)->exists();
+    }
+    
     /*
     |--------------------------------------------------------------------------
     | Eloquent Relationships

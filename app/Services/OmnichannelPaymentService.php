@@ -437,22 +437,31 @@ class OmnichannelPaymentService
         $now = Carbon::now();
         $grandTotal = (float) $order->grand_total;
 
-        // 1. Update status Order menjadi PAID
+        // 1. Update status Order menjadi PAID + catat paid_at
         DB::table('orders')->where('id', $order->id)->update([
             'status'     => 'PAID',
+            'paid_at'    => $now,
             'updated_at' => $now,
         ]);
 
-        // Di dalam OmnichannelPaymentService::finalizeOrderSettlement()
-        if ($channel === 'POS') {
-            DB::table('order_items')->where('order_id', $order->id)->update([
-                'kitchen_status' => 'SERVED',
-                'updated_at'     => $now,
-            ]);
-        } else {
-            // QR_TABLE & KIOSK: pastikan item siap masak di KDS begitu status PAID masuk
+        // Pastikan item soft-void tidak ikut diubah status dapurnya
+        if ($channel === 'POS' && $releaseTable) {
+            // Untuk POS pay-first (langsung bayar), item PENDING tetap dibiarkan agar muncul di KDS;
+            // hanya item yang sudah diproses (COOKING/READY/SERVED) yang ditandai SERVED.
             DB::table('order_items')
                 ->where('order_id', $order->id)
+                ->where('is_voided', false)
+                ->where('kitchen_status', '!=', 'VOID')
+                ->whereIn('kitchen_status', ['COOKING', 'READY', 'SERVED'])
+                ->update([
+                    'kitchen_status' => 'SERVED',
+                    'updated_at'     => $now,
+                ]);
+        } else {
+            // QR_TABLE & KIOSK: pastikan item aktif siap masak di KDS begitu status PAID masuk
+            DB::table('order_items')
+                ->where('order_id', $order->id)
+                ->where('is_voided', false)
                 ->where('kitchen_status', '!=', 'VOID')
                 ->update([
                     'kitchen_status' => 'PENDING',

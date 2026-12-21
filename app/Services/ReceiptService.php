@@ -4,6 +4,7 @@ namespace App\Services;
 
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use RuntimeException;
 
 class ReceiptService
@@ -11,29 +12,42 @@ class ReceiptService
     /**
      * =========================================================================
      * 1. DATA STRUK PELANGGAN & PROFORMA BILL (POS, QR TABLE, KIOSK)
-     *    - Mendukung struk LUNAS (PAID) maupun tagihan sementara (UNPAID/OPEN BILL).
-     *    - Otomatis mendeteksi channel dari prefix order_number (ORD / QR / KSK).
+     *    - Menyembunyikan item hasil soft-void (is_voided = true / VOID).
+     *    - Mendukung watermark REPRINT & COPY TAGIHAN SEMENTARA.
      * =========================================================================
      */
-    public function buildCustomerReceipt(int $orderId, string $paperWidth = '80mm'): array
-    {
-        $order = DB::table('orders')
+    public function buildCustomerReceipt(
+        int $orderId,
+        string $paperWidth = '80mm',
+        bool $isReprint = false,
+        ?int $reprintCountOverride = null
+    ): array {
+        $hasBrandLink = Schema::hasTable('brands') && Schema::hasColumn('branches', 'brand_id');
+
+        $orderQuery = DB::table('orders')
             ->join('branches', 'orders.branch_id', '=', 'branches.id')
-            ->leftJoin('brands', 'branches.brand_id', '=', 'brands.id')
             ->leftJoin('tables', 'orders.table_id', '=', 'tables.id')
             ->leftJoin('users', 'orders.user_id', '=', 'users.id')
-            ->where('orders.id', $orderId)
-            ->select(
-                'orders.*',
-                'branches.name as branch_name',
-                'branches.code as branch_code',
-                'branches.address as branch_address',
-                'branches.phone as branch_phone',
-                'brands.name as brand_name',
-                'tables.number as table_number',
-                'users.name as cashier_name'
-            )
-            ->first();
+            ->where('orders.id', $orderId);
+
+        $selects = [
+            'orders.*',
+            'branches.name as branch_name',
+            'branches.code as branch_code',
+            'branches.address as branch_address',
+            'branches.phone as branch_phone',
+            'tables.number as table_number',
+            'users.name as cashier_name',
+        ];
+
+        if ($hasBrandLink) {
+            $orderQuery->leftJoin('brands', 'branches.brand_id', '=', 'brands.id');
+            $selects[] = 'brands.name as brand_name';
+        } else {
+            $selects[] = DB::raw('NULL as brand_name');
+        }
+
+        $order = $orderQuery->select($selects)->first();
 
         if (!$order) {
             throw new RuntimeException('Data order tidak ditemukan untuk pencetakan struk.');
@@ -42,6 +56,8 @@ class ReceiptService
         $items = DB::table('order_items')
             ->join('menu_items', 'order_items.menu_item_id', '=', 'menu_items.id')
             ->where('order_items.order_id', $orderId)
+            ->where('order_items.is_voided', false)
+            ->where('order_items.kitchen_status', '!=', 'VOID')
             ->orderBy('order_items.id')
             ->select(
                 'order_items.id',
@@ -77,7 +93,7 @@ class ReceiptService
                 'amount_paid'      => (float) $p->amount_paid,
                 'change_given'     => (float) $p->change_given,
                 'reference_number' => $p->reference_number,
-                'paid_at'          => Carbon::parse($p->paid_at)->format('d/m/Y H:i'),
+                'paid_at'          => $p->paid_at ? Carbon::parse($p->paid_at)->format('d/m/Y H:i') : null,
             ])
             ->values();
 
@@ -85,21 +101,50 @@ class ReceiptService
         $totalChange = (float) $payments->sum('change_given');
         $lastPayment = $payments->last();
 
-        $channel = $this->detectChannelFromOrderNumber($order->order_number);
-        $createdAt = Carbon::parse($order->created_at);
-        $paidAt = $lastPayment ? $lastPayment['paid_at'] : null;
+        $channel = !empty($order->channel)
+            ? strtoupper((string) $order->channel)
+            : $this->detectChannelFromOrderNumber($order->order_number);
 
-        $receiptTitle = match (true) {
-            $order->status !== 'PAID' => 'TAGIHAN SEMENTARA (BILL)',
-            $channel === 'KIOSK'      => 'STRUK & TIKET AMBIL PESANAN',
-            default                   => 'STRUK PEMBAYARAN',
+        $queueCode = !empty($order->queue_code)
+            ? (string) $order->queue_code
+            : substr($order->order_number, -4);
+
+        $createdAt = Carbon::parse($order->created_at);
+        $paidAt = $lastPayment['paid_at']
+            ?? (!empty($order->paid_at) ? Carbon::parse($order->paid_at)->format('d/m/Y H:i') : null);
+
+        $isPaid = $order->status === 'PAID';
+        $billPrintCount = (int) ($order->bill_print_count ?? 0);
+        $reprintCount = $reprintCountOverride ?? (int) ($order->reprint_count ?? 0);
+
+        $watermark = match (true) {
+            $isReprint                         => 'REPRINT #' . max(1, $reprintCount) . ' / COPY',
+            !$isPaid && $billPrintCount > 1    => 'COPY BILL #' . $billPrintCount,
+            default                            => null,
         };
 
+        $receiptTitle = match (true) {
+            !$isPaid && $billPrintCount > 1 => 'COPY TAGIHAN SEMENTARA (BILL)',
+            !$isPaid                        => 'TAGIHAN SEMENTARA (BILL)',
+            $isReprint                      => 'SALINAN STRUK (REPRINT)',
+            $channel === 'KIOSK'            => 'STRUK & TIKET AMBIL PESANAN',
+            default                         => 'STRUK PEMBAYARAN',
+        };
+
+        $defaultWidth = (string) config('pos.paper_width', '80mm');
+        $resolvedWidth = in_array($paperWidth, ['58mm', '80mm'], true)
+            ? $paperWidth
+            : (in_array($defaultWidth, ['58mm', '80mm'], true) ? $defaultWidth : '80mm');
+
         $receiptData = [
-            'paper_width'   => in_array($paperWidth, ['58mm', '80mm'], true) ? $paperWidth : '80mm',
-            'is_paid'       => $order->status === 'PAID',
-            'is_kiosk'      => $channel === 'KIOSK',
-            'receipt_title' => $receiptTitle,
+            'paper_width'      => $resolvedWidth,
+            'is_paid'          => $isPaid,
+            'is_kiosk'         => $channel === 'KIOSK',
+            'is_reprint'       => $isReprint,
+            'reprint_count'    => $reprintCount,
+            'bill_print_count' => $billPrintCount,
+            'watermark'        => $watermark,
+            'receipt_title'    => $receiptTitle,
             'store' => [
                 'brand_name'     => $order->brand_name ?: $order->branch_name,
                 'branch_name'    => $order->branch_name,
@@ -110,7 +155,7 @@ class ReceiptService
             'transaction' => [
                 'order_id'         => $order->id,
                 'order_number'     => $order->order_number,
-                'queue_code'       => substr($order->order_number, -4),
+                'queue_code'       => $queueCode,
                 'channel'          => $channel,
                 'order_type'       => $order->order_type,
                 'order_type_label' => $this->formatOrderTypeLabel($order->order_type),
@@ -131,7 +176,7 @@ class ReceiptService
                 'grand_total'           => (float) $order->grand_total,
             ],
             'payment' => [
-                'is_paid'          => $order->status === 'PAID',
+                'is_paid'          => $isPaid,
                 'primary_method'   => $lastPayment['payment_method'] ?? null,
                 'method_label'     => $lastPayment['method_label'] ?? 'BELUM DIBAYAR',
                 'reference_number' => $lastPayment['reference_number'] ?? null,
@@ -143,8 +188,8 @@ class ReceiptService
                 'pickup_instruction' => $channel === 'KIOSK'
                     ? 'Tunjukkan nomor antrean ini di konter pengambilan saat nomor Anda dipanggil.'
                     : null,
-                'thank_you_note'     => 'Terima kasih atas kunjungan Anda!',
-                'tax_note'           => 'Harga termasuk pajak restoran sesuai ketentuan.',
+                'thank_you_note'     => (string) config('pos.thank_you_note', 'Terima kasih atas kunjungan Anda!'),
+                'tax_note'           => (string) config('pos.tax_note', 'Pajak restoran (PB1) & service charge dihitung terpisah pada rincian.'),
             ],
         ];
 
@@ -156,12 +201,14 @@ class ReceiptService
     /**
      * =========================================================================
      * 2. STRUK KHUSUS KIOSK (PICKUP TICKET + BUKTI LUNAS MIDTRANS)
-     *    - Dipanggil oleh layar Kiosk tepat setelah Midtrans berstatus PAID.
-     *    - Hanya mengizinkan cetak jika status order sudah PAID.
      * =========================================================================
      */
-    public function buildKioskPickupReceipt(string $orderNumber, string $paperWidth = '80mm'): array
-    {
+    public function buildKioskPickupReceipt(
+        string $orderNumber,
+        string $paperWidth = '80mm',
+        bool $isReprint = false,
+        ?int $reprintCountOverride = null
+    ): array {
         $order = DB::table('orders')->where('order_number', $orderNumber)->first();
 
         if (!$order) {
@@ -172,13 +219,12 @@ class ReceiptService
             throw new RuntimeException('Struk pengambilan pesanan hanya dapat dicetak setelah pembayaran Midtrans lunas.');
         }
 
-        return $this->buildCustomerReceipt((int) $order->id, $paperWidth);
+        return $this->buildCustomerReceipt((int) $order->id, $paperWidth, $isReprint, $reprintCountOverride);
     }
 
     /**
      * =========================================================================
      * 3. DATA TIKET DAPUR / BAR CHECKER (KITCHEN TICKET)
-     *    - Dicetak tanpa harga, fokus pada nomor meja, antrean, & catatan item.
      * =========================================================================
      */
     public function buildKitchenTicket(int $orderId, ?array $onlyOrderItemIds = null): array
@@ -203,6 +249,8 @@ class ReceiptService
         $itemsQuery = DB::table('order_items')
             ->join('menu_items', 'order_items.menu_item_id', '=', 'menu_items.id')
             ->where('order_items.order_id', $orderId)
+            ->where('order_items.is_voided', false)
+            ->where('order_items.kitchen_status', '!=', 'VOID')
             ->orderBy('order_items.id')
             ->select(
                 'order_items.id',
@@ -226,14 +274,19 @@ class ReceiptService
             'kitchen_status' => $row->kitchen_status,
         ])->values();
 
+        $orderTypeLabel = $this->formatOrderTypeLabel($order->order_type);
+        $channel = !empty($order->channel)
+            ? strtoupper((string) $order->channel)
+            : $this->detectChannelFromOrderNumber($order->order_number);
+
         return [
             'ticket_title' => 'KITCHEN ORDER TICKET',
             'branch_name'  => $order->branch_name,
             'order_number' => $order->order_number,
-            'queue_code'   => substr($order->order_number, -4),
-            'channel'      => $this->detectChannelFromOrderNumber($order->order_number),
-            'order_type'   => $this->formatOrderTypeLabel($order->order_type),
-            'table_number' => $order->table_number ?? 'TAKE AWAY',
+            'queue_code'   => !empty($order->queue_code) ? (string) $order->queue_code : substr($order->order_number, -4),
+            'channel'      => $channel,
+            'order_type'   => $orderTypeLabel,
+            'table_number' => $order->table_number ?? strtoupper($orderTypeLabel),
             'waiter_name'  => $order->cashier_name ?? 'System',
             'printed_at'   => Carbon::now()->format('d/m/Y H:i:s'),
             'items'        => $items,
@@ -242,9 +295,114 @@ class ReceiptService
 
     /**
      * =========================================================================
-     * 4. FORMATTER TEKS THERMAL ESC/POS (58mm = 32 KOLOM, 80mm = 48 KOLOM)
-     *    - Jika channel KIOSK, blok Nomor Antrean dicetak besar & menonjol di
-     *      bagian atas struk agar mudah dilihat petugas konter pengambilan.
+     * 4. TIKET KITCHEN CHECKER (DOCKET) PER STATION DAPUR / BAR
+     * =========================================================================
+     */
+    public function buildKitchenCheckerTicket(
+        int $orderId,
+        ?int $stationId = null,
+        string $paperWidth = '80mm',
+        bool $isReprint = false
+    ): array {
+        $order = DB::table('orders')
+            ->leftJoin('tables', 'orders.table_id', '=', 'tables.id')
+            ->leftJoin('branches', 'orders.branch_id', '=', 'branches.id')
+            ->leftJoin('users', 'orders.user_id', '=', 'users.id')
+            ->where('orders.id', $orderId)
+            ->select(
+                'orders.*',
+                'tables.number as table_number',
+                'branches.name as branch_name',
+                'users.name as cashier_name'
+            )
+            ->first();
+
+        if (!$order) {
+            throw new RuntimeException('Order tidak ditemukan.');
+        }
+
+        if (in_array($order->status, ['PENDING', 'CANCELLED', 'EXPIRED'], true)) {
+            throw new RuntimeException('Tiket dapur hanya tersedia untuk order aktif (OPEN / IN_KITCHEN / READY / SERVED / BILL_PRINTED / PAID).');
+        }
+
+        $hasStationOnMenu = Schema::hasColumn('menu_items', 'station_id');
+        $hasStationOnCategory = Schema::hasColumn('menu_items', 'category_id')
+            && Schema::hasTable('categories')
+            && Schema::hasColumn('categories', 'station_id');
+
+        $itemsQuery = DB::table('order_items')
+            ->join('menu_items', 'order_items.menu_item_id', '=', 'menu_items.id')
+            ->where('order_items.order_id', $order->id)
+            ->where('order_items.is_voided', false)
+            ->where('order_items.kitchen_status', '!=', 'VOID');
+
+        if ($hasStationOnCategory) {
+            $itemsQuery->leftJoin('categories', 'menu_items.category_id', '=', 'categories.id');
+        }
+
+        $stationName = 'SEMUA STATION';
+        if ($stationId) {
+            if ($hasStationOnMenu) {
+                $itemsQuery->where('menu_items.station_id', $stationId);
+            } elseif ($hasStationOnCategory) {
+                $itemsQuery->where('categories.station_id', $stationId);
+            }
+
+            if (Schema::hasTable('stations')) {
+                $stationName = DB::table('stations')->where('id', $stationId)->value('name') ?? "STATION #{$stationId}";
+            }
+        }
+
+        $items = $itemsQuery->select(
+            'order_items.id',
+            'menu_items.code as menu_code',
+            'menu_items.name as menu_name',
+            'order_items.qty',
+            'order_items.notes',
+            'order_items.kitchen_status'
+        )->orderBy('order_items.id')->get();
+
+        if ($items->isEmpty()) {
+            throw new RuntimeException("Tidak ada item aktif untuk station: {$stationName}.");
+        }
+
+        $rawChannel = !empty($order->channel)
+            ? strtoupper((string) $order->channel)
+            : $this->detectChannelFromOrderNumber($order->order_number);
+
+        $channelLabel = match ($rawChannel) {
+            'QR_TABLE' => 'QR TABLE',
+            'KIOSK'    => 'KIOSK',
+            default    => 'POS KASIR',
+        };
+
+        return [
+            'paper_width'  => in_array($paperWidth, ['58mm', '80mm'], true) ? $paperWidth : '80mm',
+            'is_reprint'   => $isReprint,
+            'ticket_title' => $isReprint ? "REPRINT • {$stationName}" : $stationName,
+            'station_id'   => $stationId,
+            'station_name' => $stationName,
+            'branch_name'  => $order->branch_name ?? 'Restoran',
+            'transaction'  => [
+                'order_id'         => $order->id,
+                'order_number'     => $order->order_number,
+                'queue_code'       => !empty($order->queue_code) ? (string) $order->queue_code : substr($order->order_number, -4),
+                'channel'          => $channelLabel,
+                'order_type'       => $order->order_type,
+                'order_type_label' => strtoupper($this->formatOrderTypeLabel($order->order_type)),
+                'table_number'     => $order->table_number,
+                'cashier_name'     => $order->cashier_name ?? 'Kasir',
+                'created_at'       => Carbon::parse($order->created_at)->format('d/m/Y H:i'),
+                'printed_at'       => Carbon::now()->format('d/m/Y H:i:s'),
+            ],
+            'total_qty'    => (int) $items->sum('qty'),
+            'items'        => $items->values(),
+        ];
+    }
+
+    /**
+     * =========================================================================
+     * 5. FORMATTER TEKS THERMAL ESC/POS (58mm = 32 KOLOM, 80mm = 48 KOLOM)
      * =========================================================================
      */
     public function formatEscPosText(array $receipt): string
@@ -269,7 +427,11 @@ class ReceiptService
 
         $lines[] = $doubleDivider;
 
-        // Blok Antrean Menonjol Khusus Kiosk Pickup Ticket
+        if (!empty($receipt['watermark'])) {
+            $lines[] = $this->centerText('*** ' . $receipt['watermark'] . ' ***', $cols);
+            $lines[] = $divider;
+        }
+
         if ($isKiosk) {
             $lines[] = $this->centerText('NOMOR ANTREAN PENGAMBILAN', $cols);
             $lines[] = $this->centerText('>>>  #' . $trx['queue_code'] . '  <<<', $cols);
@@ -311,7 +473,7 @@ class ReceiptService
             $lines[] = $this->lrText('Service Charge', $this->rp($totals['service_charge_amount']), $cols);
         }
         if ($totals['tax_amount'] > 0) {
-            $lines[] = $this->lrText('Pajak Restoran', $this->rp($totals['tax_amount']), $cols);
+            $lines[] = $this->lrText('Pajak Restoran (PB1)', $this->rp($totals['tax_amount']), $cols);
         }
 
         $lines[] = $doubleDivider;
@@ -339,6 +501,9 @@ class ReceiptService
             $lines[] = $this->centerText('UNTUK PENGAMBILAN PESANAN', $cols);
             $lines[] = $divider;
         }
+        if (!empty($receipt['footer']['tax_note'])) {
+            $lines[] = $this->centerText($receipt['footer']['tax_note'], $cols);
+        }
         $lines[] = $this->centerText($receipt['footer']['thank_you_note'], $cols);
         $lines[] = $this->centerText('Dicetak: ' . $trx['printed_at'], $cols);
 
@@ -358,17 +523,20 @@ class ReceiptService
 
     private function formatOrderTypeLabel(string $orderType): string
     {
-        return match ($orderType) {
+        return match (strtoupper($orderType)) {
             'DINE_IN'             => 'Dine In',
             'TAKE_AWAY'           => 'Take Away',
             'DELIVERY_AGGREGATOR' => 'Delivery Online',
+            'DIRECT_DELIVERY'     => 'Direct Delivery',
+            'KIOSK_PICKUP'        => 'Kiosk Pickup',
+            'QR_TABLE'            => 'QR Table',
             default               => $orderType,
         };
     }
 
     private function formatPaymentMethodLabel(string $method): string
     {
-        return match ($method) {
+        return match (strtoupper($method)) {
             'CASH'        => 'Tunai (Cash)',
             'DEBIT_CARD'  => 'Kartu Debit / VA',
             'CREDIT_CARD' => 'Kartu Kredit',
@@ -399,104 +567,4 @@ class ReceiptService
         $spaces = max(1, $width - mb_strlen($trimmedLeft) - mb_strlen($right));
         return $trimmedLeft . str_repeat(' ', $spaces) . $right;
     }
-
-    /**
- * Bangun tiket Kitchen Checker (Docket) per station dapur/bar.
- * - Tidak mencantumkan harga (fokus pada nama menu, qty, dan catatan dapur).
- * - Hanya memuat item yang belum VOID dan sesuai station (jika $stationId diisi).
- */
-public function buildKitchenCheckerTicket(
-    int $orderId,
-    ?int $stationId = null,
-    string $paperWidth = '80mm',
-    bool $isReprint = false
-): array {
-    $order = DB::table('orders')
-        ->leftJoin('tables', 'orders.table_id', '=', 'tables.id')
-        ->leftJoin('branches', 'orders.branch_id', '=', 'branches.id')
-        ->leftJoin('users', 'orders.user_id', '=', 'users.id')
-        ->where('orders.id', $orderId)
-        ->select(
-            'orders.*',
-            'tables.number as table_number',
-            'branches.name as branch_name',
-            'users.name as cashier_name'
-        )
-        ->first();
-
-    if (!$order) {
-        throw new \RuntimeException('Order tidak ditemukan.');
-    }
-
-    if (in_array($order->status, ['PENDING', 'CANCELLED'], true)) {
-        throw new \RuntimeException('Tiket dapur hanya tersedia untuk order aktif (IN_KITCHEN / SERVED / PAID).');
-    }
-
-    $hasStationOnMenu = Schema::hasColumn('menu_items', 'station_id');
-    $hasStationOnCategory = Schema::hasColumn('menu_items', 'category_id')
-        && Schema::hasTable('categories')
-        && Schema::hasColumn('categories', 'station_id');
-
-    $itemsQuery = DB::table('order_items')
-        ->join('menu_items', 'order_items.menu_item_id', '=', 'menu_items.id')
-        ->where('order_items.order_id', $order->id)
-        ->where('order_items.kitchen_status', '!=', 'VOID');
-
-    if ($hasStationOnCategory) {
-        $itemsQuery->leftJoin('categories', 'menu_items.category_id', '=', 'categories.id');
-    }
-
-    $stationName = 'SEMUA STATION';
-    if ($stationId) {
-        if ($hasStationOnMenu) {
-            $itemsQuery->where('menu_items.station_id', $stationId);
-        } elseif ($hasStationOnCategory) {
-            $itemsQuery->where('categories.station_id', $stationId);
-        }
-
-        if (Schema::hasTable('stations')) {
-            $stationName = DB::table('stations')->where('id', $stationId)->value('name') ?? "STATION #{$stationId}";
-        }
-    }
-
-    $items = $itemsQuery->select(
-        'order_items.id',
-        'menu_items.code as menu_code',
-        'menu_items.name as menu_name',
-        'order_items.qty',
-        'order_items.notes',
-        'order_items.kitchen_status'
-    )->orderBy('order_items.id')->get();
-
-    if ($items->isEmpty()) {
-        throw new \RuntimeException("Tidak ada item aktif untuk station: {$stationName}.");
-    }
-
-    $channel = str_starts_with($order->order_number, 'QR-')
-        ? 'QR TABLE'
-        : (str_starts_with($order->order_number, 'KSK-') ? 'KIOSK' : 'POS KASIR');
-
-    return [
-        'paper_width'   => in_array($paperWidth, ['58mm', '80mm'], true) ? $paperWidth : '80mm',
-        'is_reprint'    => $isReprint,
-        'ticket_title'  => $isReprint ? "REPRINT • {$stationName}" : $stationName,
-        'station_id'    => $stationId,
-        'station_name'  => $stationName,
-        'branch_name'   => $order->branch_name ?? 'Restoran',
-        'transaction'   => [
-            'order_id'         => $order->id,
-            'order_number'     => $order->order_number,
-            'queue_code'       => substr($order->order_number, -4),
-            'channel'          => $channel,
-            'order_type'       => $order->order_type,
-            'order_type_label' => $order->order_type === 'DINE_IN' ? 'DINE IN' : 'TAKE AWAY',
-            'table_number'     => $order->table_number,
-            'cashier_name'     => $order->cashier_name ?? 'Kasir',
-            'created_at'       => \Carbon\Carbon::parse($order->created_at)->format('d/m/Y H:i'),
-            'printed_at'       => now()->format('d/m/Y H:i:s'),
-        ],
-        'total_qty'     => (int) $items->sum('qty'),
-        'items'         => $items->values(),
-    ];
-}
 }

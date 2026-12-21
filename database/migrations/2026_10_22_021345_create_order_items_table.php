@@ -19,7 +19,7 @@ return new class extends Migration
             $table->unsignedInteger('qty');
             $table->decimal('subtotal', 15, 2);
             $table->string('notes')->nullable(); // e.g. Tanpa Bawang, pedas sedang
-            $table->enum('kitchen_status', ['PENDING', 'COOKING', 'READY', 'SERVED'])->default('PENDING');
+            $table->string('kitchen_status', 20)->default('PENDING')->index();
             $table->timestamps();
         });
     }
