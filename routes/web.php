@@ -52,18 +52,12 @@ use App\Http\Controllers\MidtransReturnController;
 // =========================================================================
 // ROOT UTAMA: LANDING PAGE LAUNCHING (SUBSCRIPTION & LOYALTY)
 // =========================================================================
-Route::get('/', function (Request $request) {
-    return Inertia::render('LaunchLandingView', [
-        'isAuthenticated' => (bool) $request->user(),
-        'homeUrl' => $request->user()
-            ? route($request->user()->homeRoute())
-            : route('login'),
-    ]);
-})->name('landing');
-
+Route::get('/', fn () => Inertia::render('LaunchLandingView'))
+    ->name('landing');
 
 // Return URL terpusat Midtrans (dipakai bersama oleh QR Table, Kiosk, dan POS)
 Route::get('/payments/midtrans/return', MidtransReturnController::class)
+    ->middleware('noindex')
     ->name('payments.midtrans.return');
 
 // PUBLIC QR TABLE SELF-ORDERING (Tanpa login / auth, tidak diindeks Google)
@@ -74,6 +68,16 @@ Route::prefix('qr-order')
         Route::get('/', [QrOrderPageController::class, 'index'])->name('index');
         Route::get('/table/{tableIdentifier}', [QrOrderPageController::class, 'showTable'])->name('table');
         Route::get('/{tableIdentifier}', [QrOrderPageController::class, 'showTable'])->name('barcode');
+
+        // Fallback khusus /qr-order/* agar tidak jatuh ke 404 global milik dashboard
+        Route::any('{any}', function (string $any) {
+            return Inertia::render('QrOrderNotFound', [
+                'kodeTable' => $any,
+                'reason' => 'Tautan QR Order yang Anda akses tidak valid atau tidak lengkap.',
+            ])
+                ->toResponse(request())
+                ->setStatusCode(404);
+        })->where('any', '.*')->name('fallback');
     });
 
 // =========================================================================

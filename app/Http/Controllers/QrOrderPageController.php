@@ -43,12 +43,19 @@ class QrOrderPageController extends Controller
      * Mendukung lookup berdasarkan `barcode_code`, `id`, atau `number`.
      * Mengunci pilihan meja (`isQrLocked = true`) agar tidak tertukar meja lain.
      */
-    public function showTable(Request $request, string $tableIdentifier): Response
+    public function showTable(Request $request, string $tableIdentifier): Response|\Illuminate\Http\Response
     {
         $branchIdParam = $this->parsePositiveInt($request->query('branch_id'));
         $table = $this->resolveTable($tableIdentifier, $branchIdParam);
 
-        abort_if(!$table, 404, 'Meja tidak ditemukan atau kode QR sudah tidak berlaku.');
+        if (!$table) {
+            return Inertia::render('QrOrderNotFound', [
+                'kodeTable' => $tableIdentifier,
+                'reason'    => 'Meja tidak ditemukan atau kode QR sudah tidak berlaku.',
+            ])
+                ->toResponse($request)
+                ->setStatusCode(404);
+        }
 
         return $this->renderQrPage($table, true, (int) $table->branch_id);
     }
