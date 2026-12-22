@@ -116,9 +116,9 @@ export default function KitchenDisplaySystemView() {
     };
   }, []);
 
-  // Bunyikan nada notifikasi saat ada order baru masuk ke KDS (reuse 1 AudioContext)
-  const playNewOrderChime = useCallback(() => {
-    if (!soundEnabledRef.current) return;
+  // Fungsi utama bunyi chime (bisa dipakai otomatis maupun tombol Tes Suara)
+  const playNewOrderChime = useCallback((force = false) => {
+    if (!force && !soundEnabledRef.current) return;
     try {
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
       if (!AudioCtx) return;
@@ -146,6 +146,16 @@ export default function KitchenDisplaySystemView() {
       // Abaikan jika browser memblokir autoplay sebelum interaksi user
     }
   }, []);
+
+  const handleToggleSound = () => {
+    setSoundEnabled((prev) => {
+      const next = !prev;
+      if (next) {
+        playNewOrderChime(true);
+      }
+      return next;
+    });
+  };
 
   // Bootstrap Cabang & Stations
   const initKds = useCallback(async () => {
@@ -223,7 +233,6 @@ export default function KitchenDisplaySystemView() {
           timeout: 10000,
         });
 
-        // Abaikan response usang bila sudah ada request lebih baru
         if (seq !== fetchSeqRef.current) return;
 
         const data = res.data?.data;
@@ -279,7 +288,6 @@ export default function KitchenDisplaySystemView() {
   useEffect(() => {
     if (!branch?.id) return;
 
-    // Reset baseline notifikasi saat pindah cabang/station/filter agar tidak chime palsu
     isFirstFetchRef.current = true;
     knownOrderIdsRef.current = new Set();
 
@@ -442,6 +450,45 @@ export default function KitchenDisplaySystemView() {
     }
   };
 
+  const statusFilterTabs = [
+    {
+      key: 'ALL' as const,
+      label: 'Semua Tiket',
+      count: allTabCount,
+      activeClass: 'bg-slate-900 text-white border-slate-900 shadow-sm',
+      idleClass: 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100',
+      badgeActive: 'bg-white/20 text-white',
+      badgeIdle: 'bg-slate-200 text-slate-700',
+    },
+    {
+      key: 'PENDING' as const,
+      label: 'Baru Masuk',
+      count: summary.pending_items,
+      activeClass: 'bg-amber-500 text-white border-amber-500 shadow-sm',
+      idleClass: 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100',
+      badgeActive: 'bg-white/25 text-white',
+      badgeIdle: 'bg-amber-200/80 text-amber-900',
+    },
+    {
+      key: 'COOKING' as const,
+      label: 'Sedang Dimasak',
+      count: summary.cooking_items,
+      activeClass: 'bg-orange-500 text-white border-orange-500 shadow-sm',
+      idleClass: 'bg-orange-50 text-orange-800 border-orange-200 hover:bg-orange-100',
+      badgeActive: 'bg-white/25 text-white',
+      badgeIdle: 'bg-orange-200/80 text-orange-900',
+    },
+    {
+      key: 'READY' as const,
+      label: 'Siap Panggil',
+      count: summary.ready_items,
+      activeClass: 'bg-emerald-600 text-white border-emerald-600 shadow-sm',
+      idleClass: 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100',
+      badgeActive: 'bg-white/25 text-white',
+      badgeIdle: 'bg-emerald-200/80 text-emerald-900',
+    },
+  ];
+
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900 p-4 lg:p-6 font-sans select-none">
       <Head title="Kitchen Display System (KDS)" />
@@ -480,24 +527,24 @@ export default function KitchenDisplaySystemView() {
             </div>
           </div>
 
-          {/* Statistik & Kontrol Audio/Refresh */}
-          <div className="flex flex-wrap items-center gap-2.5 text-xs font-mono font-bold">
-            <span className="px-3 py-1.5 bg-rose-50 text-rose-700 border border-rose-200 rounded-xl">
+          {/* Indikator Urgent & Kontrol Audio/Refresh */}
+          <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
+            <span className="px-3 py-1.5 bg-rose-50 text-rose-700 border border-rose-200 rounded-xl font-mono">
               URGENT (&ge;15m): {urgentCount}
-            </span>
-            <span className="px-3 py-1.5 bg-amber-50 text-amber-700 border border-amber-200 rounded-xl">
-              BARU: {summary.pending_items}
-            </span>
-            <span className="px-3 py-1.5 bg-orange-50 text-orange-700 border border-orange-200 rounded-xl">
-              DIMASAK: {summary.cooking_items}
-            </span>
-            <span className="px-3 py-1.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-xl">
-              SIAP PANGGIL: {summary.ready_items}
             </span>
 
             <button
               type="button"
-              onClick={() => setSoundEnabled((s) => !s)}
+              onClick={() => playNewOrderChime(true)}
+              className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 rounded-xl transition-colors"
+              title="Klik untuk menguji suara notifikasi KDS"
+            >
+              Tes Suara
+            </button>
+
+            <button
+              type="button"
+              onClick={handleToggleSound}
               className={`p-2 rounded-xl border transition-colors ${
                 soundEnabled
                   ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
@@ -522,9 +569,9 @@ export default function KitchenDisplaySystemView() {
           </div>
         </div>
 
-        {/* Bar Filter Station & Status Masak */}
+        {/* Bar Filter Gabungan: Station & Status (dengan Counter) */}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100">
-          {/* Station Tabs */}
+          {/* Station Tabs (dari tabel `stations`) */}
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
@@ -553,29 +600,30 @@ export default function KitchenDisplaySystemView() {
             ))}
           </div>
 
-          {/* Status Filter Tabs */}
-          <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl">
-            {(
-              [
-                { key: 'ALL', label: `Semua Tiket (${allTabCount})` },
-                { key: 'PENDING', label: 'Baru Masuk' },
-                { key: 'COOKING', label: 'Sedang Dimasak' },
-                { key: 'READY', label: 'Siap Panggil' },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.key}
-                type="button"
-                onClick={() => setStatusFilter(tab.key)}
-                className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
-                  statusFilter === tab.key
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
+          {/* Gabungan Counter + Filter Status */}
+          <div className="flex flex-wrap items-center gap-2">
+            {statusFilterTabs.map((tab) => {
+              const isActive = statusFilter === tab.key;
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => setStatusFilter(tab.key)}
+                  className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-bold transition-all ${
+                    isActive ? tab.activeClass : tab.idleClass
+                  }`}
+                >
+                  <span>{tab.label}</span>
+                  <span
+                    className={`px-2 py-0.5 rounded-lg font-mono text-[11px] font-extrabold ${
+                      isActive ? tab.badgeActive : tab.badgeIdle
+                    }`}
+                  >
+                    {tab.count}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </div>
       </div>

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Head, Link } from '@inertiajs/react';
 import axios from 'axios';
 import {
@@ -49,6 +49,12 @@ interface QueueTicket {
 }
 
 export default function QueueDisplayView() {
+  const urlBranchId = useMemo(() => {
+    if (typeof window === 'undefined') return undefined;
+    const raw = new URLSearchParams(window.location.search).get('branch_id');
+    return raw && /^\d+$/.test(raw) ? Number(raw) : undefined;
+  }, []);
+
   const [branch, setBranch] = useState<BranchInfo | null>(null);
   const [runningText, setRunningText] = useState<string>(
     'Silakan perhatikan nomor antrean Anda pada layar monitor.'
@@ -69,6 +75,28 @@ export default function QueueDisplayView() {
 
   const lastCallTokenRef = useRef<string | null>(null);
   const isInitialLoadRef = useRef<boolean>(true);
+  const soundEnabledRef = useRef<boolean>(soundEnabled);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const fetchSeqRef = useRef<number>(0);
+
+  useEffect(() => {
+    soundEnabledRef.current = soundEnabled;
+  }, [soundEnabled]);
+
+  useEffect(() => {
+    return () => {
+      if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
+        audioCtxRef.current.close().catch(() => {});
+      }
+    };
+  }, []);
+
+  // Sinkronkan state ikon fullscreen bila user menekan Esc
+  useEffect(() => {
+    const handleFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', handleFsChange);
+    return () => document.removeEventListener('fullscreenchange', handleFsChange);
+  }, []);
 
   // Jam digital WIB real-time
   useEffect(() => {
@@ -86,13 +114,20 @@ export default function QueueDisplayView() {
     return () => clearInterval(timer);
   }, []);
 
-  // Nada chime panggilan nomor antrean (Web Audio API)
-  const playQueueCallChime = useCallback(() => {
-    if (!soundEnabled) return;
+  // Nada chime panggilan nomor antrean (Web Audio API, reuse 1 AudioContext)
+  const playQueueCallChime = useCallback((force = false) => {
+    if (!force && !soundEnabledRef.current) return;
     try {
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
       if (!AudioCtx) return;
-      const ctx = new AudioCtx();
+
+      if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
+        audioCtxRef.current = new AudioCtx();
+      }
+      const ctx = audioCtxRef.current;
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
 
       const playTone = (freq: number, startOffset: number, duration: number) => {
         const osc = ctx.createOscillator();
@@ -116,40 +151,83 @@ export default function QueueDisplayView() {
     } catch {
       // Abaikan jika browser belum mengizinkan audio otomatis
     }
-  }, [soundEnabled]);
+  }, []);
+
+  const handleToggleSound = () => {
+    setSoundEnabled((prev) => {
+      const next = !prev;
+      if (next) {
+        playQueueCallChime(true);
+      }
+      return next;
+    });
+  };
 
   // Bootstrap Cabang
-  useEffect(() => {
-    const initQueue = async () => {
-      try {
-        const res = await axios.get('/api/queue/bootstrap');
-        const data = res.data?.data;
-        if (data) {
-          setBranch(data.branch);
-          if (data.running_text) {
-            setRunningText(data.running_text);
-          }
-        }
-      } catch (err: any) {
+  const initQueue = useCallback(async () => {
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      const res = await axios.get('/api/queue/bootstrap', {
+        params: urlBranchId ? { branch_id: urlBranchId } : undefined,
+        timeout: 10000,
+      });
+      const data = res.data?.data;
+      if (!data?.branch?.id) {
+        setBranch(null);
         setErrorMsg(
-          err?.response?.data?.message || 'Gagal memuat konfigurasi Monitor Antrean.'
+          res.data?.message || 'Konfigurasi cabang Monitor Antrean tidak ditemukan.'
         );
+        setLoading(false);
+        return;
       }
-    };
+
+      setBranch({
+        id: Number(data.branch.id),
+        code: String(data.branch.code ?? ''),
+        name: String(data.branch.name),
+        address: String(data.branch.address ?? ''),
+      });
+      if (data.running_text) {
+        setRunningText(data.running_text);
+      }
+    } catch (err: any) {
+      const status = err?.response?.status;
+      const serverMsg = err?.response?.data?.message;
+      const fallback =
+        err?.code === 'ECONNABORTED'
+          ? 'Koneksi ke server Monitor Antrean timeout (lebih dari 10 detik).'
+          : status
+            ? `Gagal memuat konfigurasi Monitor Antrean (HTTP ${status}).`
+            : 'Gagal memuat konfigurasi Monitor Antrean.';
+
+      setBranch(null);
+      setErrorMsg(serverMsg ? `${serverMsg}${status ? ` (HTTP ${status})` : ''}` : fallback);
+      setLoading(false);
+    }
+  }, [urlBranchId]);
+
+  useEffect(() => {
     initQueue();
-  }, []);
+  }, [initQueue]);
 
   // Fetch Daftar Antrean Aktif (Preparing & Ready)
   const fetchQueueActive = useCallback(
     async (silent = false) => {
       if (!branch?.id) return;
+      const seq = ++fetchSeqRef.current;
+
       if (!silent) setLoading(true);
       else setSyncing(true);
 
       try {
         const res = await axios.get('/api/queue/active', {
           params: { branch_id: branch.id },
+          timeout: 10000,
         });
+
+        if (seq !== fetchSeqRef.current) return;
+
         const data = res.data?.data;
         const incomingPreparing: QueueTicket[] = data?.preparing || [];
         const incomingReady: QueueTicket[] = data?.ready || [];
@@ -168,32 +246,68 @@ export default function QueueDisplayView() {
         setLatestCall(incomingLatest);
         setErrorMsg(null);
       } catch (err: any) {
-        setErrorMsg(
-          err?.response?.data?.message || 'Gagal menyinkronkan data antrean.'
-        );
+        if (seq !== fetchSeqRef.current) return;
+        const status = err?.response?.status;
+        const serverMsg = err?.response?.data?.message;
+        const fallback =
+          err?.code === 'ECONNABORTED'
+            ? 'Sinkronisasi antrean timeout (lebih dari 10 detik).'
+            : status
+              ? `Gagal menyinkronkan data antrean (HTTP ${status}).`
+              : 'Gagal menyinkronkan data antrean.';
+
+        setErrorMsg(serverMsg ? `${serverMsg}${status ? ` (HTTP ${status})` : ''}` : fallback);
       } finally {
-        setLoading(false);
-        setSyncing(false);
+        if (seq === fetchSeqRef.current) {
+          setLoading(false);
+          setSyncing(false);
+        }
       }
     },
     [branch?.id, playQueueCallChime]
   );
 
-  // Polling otomatis setiap 3 detik
+  // Polling otomatis rekursif setiap 3 detik tanpa overlap
   useEffect(() => {
     if (!branch?.id) return;
-    fetchQueueActive(false);
-    const timer = setInterval(() => {
-      fetchQueueActive(true);
-    }, 3000);
-    return () => clearInterval(timer);
+
+    isInitialLoadRef.current = true;
+    lastCallTokenRef.current = null;
+
+    let cancelled = false;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+
+    const runLoop = async (silent: boolean) => {
+      await fetchQueueActive(silent);
+      if (!cancelled) {
+        timeoutId = setTimeout(() => runLoop(true), 3000);
+      }
+    };
+
+    runLoop(false);
+
+    return () => {
+      cancelled = true;
+      if (timeoutId) clearTimeout(timeoutId);
+    };
   }, [branch?.id, fetchQueueActive]);
+
+  const handleRetry = () => {
+    if (!branch?.id) {
+      initQueue();
+    } else {
+      fetchQueueActive(false);
+    }
+  };
 
   // Panggil ulang nomor antrean
   const handleRecallOrder = async (orderId: number) => {
+    if (busyOrderId === orderId) return;
     setBusyOrderId(orderId);
     try {
-      await axios.post(`/api/queue/orders/${orderId}/recall`);
+      await axios.post(`/api/queue/orders/${orderId}/recall`, undefined, {
+        timeout: 10000,
+      });
       await fetchQueueActive(true);
     } catch (err: any) {
       alert(err?.response?.data?.message || 'Gagal memanggil ulang nomor antrean.');
@@ -204,9 +318,12 @@ export default function QueueDisplayView() {
 
   // Tandai pesanan sudah diambil pelanggan (READY -> SERVED)
   const handleMarkCollected = async (orderId: number) => {
+    if (busyOrderId === orderId) return;
     setBusyOrderId(orderId);
     try {
-      await axios.post(`/api/queue/orders/${orderId}/collected`);
+      await axios.post(`/api/queue/orders/${orderId}/collected`, undefined, {
+        timeout: 10000,
+      });
       await fetchQueueActive(true);
     } catch (err: any) {
       alert(err?.response?.data?.message || 'Gagal menyelesaikan antrean.');
@@ -219,10 +336,8 @@ export default function QueueDisplayView() {
   const toggleFullscreen = () => {
     if (!document.fullscreenElement) {
       document.documentElement.requestFullscreen?.();
-      setIsFullscreen(true);
     } else {
       document.exitFullscreen?.();
-      setIsFullscreen(false);
     }
   };
 
@@ -233,20 +348,26 @@ export default function QueueDisplayView() {
 
     if (source === 'QR_TABLE') {
       return (
-        <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold ${baseClass}`}>
+        <span
+          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold ${baseClass}`}
+        >
           <QrCode size={12} /> QR MEJA
         </span>
       );
     }
     if (source === 'KIOSK') {
       return (
-        <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold ${baseClass}`}>
+        <span
+          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold ${baseClass}`}
+        >
           <Touchpad size={12} /> KIOSK
         </span>
       );
     }
     return (
-      <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold ${baseClass}`}>
+      <span
+        className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold ${baseClass}`}
+      >
         <Monitor size={12} /> KASIR
       </span>
     );
@@ -279,7 +400,7 @@ export default function QueueDisplayView() {
           <div>
             <div className="flex items-center gap-2.5">
               <h1 className="font-extrabold text-lg text-slate-900 tracking-wider uppercase">
-                {branch ? branch.name : 'RESTO DISPLAY ANTREAN'}
+                {branch ? branch.name : errorMsg ? 'Tidak Terhubung' : 'RESTO DISPLAY ANTREAN'}
               </h1>
               <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-700">
                 <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-pulse" />
@@ -292,13 +413,19 @@ export default function QueueDisplayView() {
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5">
           <button
             type="button"
-            onClick={() => {
-              setSoundEnabled((s) => !s);
-              if (!soundEnabled) playQueueCallChime();
-            }}
+            onClick={() => playQueueCallChime(true)}
+            className="px-3 py-2 rounded-xl border bg-indigo-50 hover:bg-indigo-100 border-indigo-200 text-indigo-700 text-xs font-bold transition-colors"
+            title="Tes suara panggilan antrean (Ding-Dong)"
+          >
+            Tes Suara
+          </button>
+
+          <button
+            type="button"
+            onClick={handleToggleSound}
             className={`px-3 py-2 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition-colors ${
               soundEnabled
                 ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
@@ -312,11 +439,14 @@ export default function QueueDisplayView() {
 
           <button
             type="button"
-            onClick={() => fetchQueueActive(false)}
+            onClick={handleRetry}
             className="p-2.5 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-xl text-slate-700"
             title="Refresh Antrean"
           >
-            <RefreshCw size={16} className={syncing ? 'animate-spin text-indigo-600' : ''} />
+            <RefreshCw
+              size={16}
+              className={loading || syncing ? 'animate-spin text-indigo-600' : ''}
+            />
           </button>
 
           <button
@@ -345,11 +475,11 @@ export default function QueueDisplayView() {
       ) : errorMsg ? (
         <div className="flex-1 flex flex-col items-center justify-center text-rose-600 gap-3 p-6">
           <AlertCircle size={40} />
-          <p className="text-base font-bold">{errorMsg}</p>
+          <p className="text-base font-bold text-center">{errorMsg}</p>
           <button
             type="button"
-            onClick={() => fetchQueueActive(false)}
-            className="px-5 py-2.5 bg-indigo-600 text-white rounded-xl text-xs font-bold"
+            onClick={handleRetry}
+            className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold"
           >
             Coba Hubungkan Ulang
           </button>
@@ -511,7 +641,7 @@ export default function QueueDisplayView() {
                           type="button"
                           disabled={isBusy}
                           onClick={() => handleRecallOrder(ticket.id)}
-                          className={`py-1.5 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition-colors ${
+                          className={`py-1.5 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition-colors disabled:opacity-50 ${
                             isNewestCall
                               ? 'bg-white/15 hover:bg-white/25 text-white'
                               : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
@@ -523,7 +653,7 @@ export default function QueueDisplayView() {
                           type="button"
                           disabled={isBusy}
                           onClick={() => handleMarkCollected(ticket.id)}
-                          className={`py-1.5 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition-colors ${
+                          className={`py-1.5 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition-colors disabled:opacity-50 ${
                             isNewestCall
                               ? 'bg-white text-emerald-800 hover:bg-emerald-50'
                               : 'bg-emerald-600 hover:bg-emerald-700 text-white'

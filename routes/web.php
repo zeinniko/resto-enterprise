@@ -48,25 +48,41 @@ use App\Http\Controllers\QrOrderPageController;
 
 use App\Http\Controllers\MidtransReturnController;
 
+
+// =========================================================================
+// ROOT UTAMA: LANDING PAGE LAUNCHING (SUBSCRIPTION & LOYALTY)
+// =========================================================================
+Route::get('/', function (Request $request) {
+    return Inertia::render('LaunchLandingView', [
+        'isAuthenticated' => (bool) $request->user(),
+        'homeUrl' => $request->user()
+            ? route($request->user()->homeRoute())
+            : route('login'),
+    ]);
+})->name('landing');
+
+
 // Return URL terpusat Midtrans (dipakai bersama oleh QR Table, Kiosk, dan POS)
 Route::get('/payments/midtrans/return', MidtransReturnController::class)
     ->name('payments.midtrans.return');
-    
-// PUBLIC QR TABLE SELF-ORDERING (Tanpa login / auth)
-Route::prefix('qr-order')->name('qr-order.')->group(function () {
-    Route::get('/', [QrOrderPageController::class, 'index'])->name('index');
-    Route::get('/table/{tableIdentifier}', [QrOrderPageController::class, 'showTable'])->name('table');
-    // Route utama sesuai format qr_order_url: http://localhost:8000/qr-order/TBL-X5AYYY
-    Route::get('/{tableIdentifier}', [QrOrderPageController::class, 'showTable'])->name('barcode');
-});
+
+// PUBLIC QR TABLE SELF-ORDERING (Tanpa login / auth, tidak diindeks Google)
+Route::prefix('qr-order')
+    ->middleware('noindex')
+    ->name('qr-order.')
+    ->group(function () {
+        Route::get('/', [QrOrderPageController::class, 'index'])->name('index');
+        Route::get('/table/{tableIdentifier}', [QrOrderPageController::class, 'showTable'])->name('table');
+        Route::get('/{tableIdentifier}', [QrOrderPageController::class, 'showTable'])->name('barcode');
+    });
 
 // =========================================================================
 // ROUTE TERPROTEKSI (WAJIB LOGIN)
 // =========================================================================
-Route::middleware(['auth'])->group(function () {
-    // Root Redirect sesuai role (CASHIER -> POS, selain itu -> Dashboard)
-    Route::get('/', fn (Request $request) => redirect()->route($request->user()->homeRoute()));
-
+Route::middleware(['auth', 'noindex'])->group(function () {
+    // Route redirect cepat setelah login / dari tombol Dashboard
+    Route::get('/home', fn (Request $request) => redirect()->route($request->user()->homeRoute()))
+        ->name('home');
     // =====================================================================
     // HALAMAN POS KASIR (SUPER_ADMIN, BRANCH_MANAGER, CASHIER)
     // =====================================================================
