@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Head, Link } from '@inertiajs/react';
 import axios from 'axios';
 import {
@@ -215,7 +215,20 @@ function getAutoCoords(index: number): { x: number; y: number } {
   };
 }
 
+function generateIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `ksk-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 export default function SelfOrderingKioskView() {
+  const urlBranchId = useMemo(() => {
+    if (typeof window === 'undefined') return undefined;
+    const raw = new URLSearchParams(window.location.search).get('branch_id');
+    return raw && /^\d+$/.test(raw) ? Number(raw) : undefined;
+  }, []);
+
   const [showPromoScreen, setShowPromoScreen] = useState<boolean>(true);
   const [showTablePickerScreen, setShowTablePickerScreen] = useState<boolean>(false);
   const [selectedFloorId, setSelectedFloorId] = useState<number | 'ALL'>('ALL');
@@ -257,43 +270,184 @@ export default function SelfOrderingKioskView() {
     { menu_item_id: number; menu_name: string; available_qty: number; message: string }[]
   >([]);
 
-  const loadKioskData = async () => {
-    setLoading(true);
-    setErrorMsg(null);
-    try {
-      const bootRes = await axios.get('/api/kiosk/bootstrap');
-      const bootData = bootRes.data?.data;
-      if (bootData) {
+  const catalogVersionRef = useRef<string | null>(null);
+  const idempotencyKeyRef = useRef<string | null>(null);
+  const finalizingRef = useRef<boolean>(false);
+  const hasInitializedFloorRef = useRef<boolean>(false);
+  const selectedTableIdRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    selectedTableIdRef.current = selectedTableId;
+  }, [selectedTableId]);
+
+  const validateSelectedTable = useCallback((loadedTables: FloorTable[]) => {
+    const activeId = selectedTableIdRef.current;
+    if (!activeId) return;
+    const found = loadedTables.find((t) => t.id === activeId);
+    if (!found || found.status !== 'AVAILABLE') {
+      setSelectedTableId(null);
+      idempotencyKeyRef.current = null;
+      setTableWarning(
+        `Meja ${found?.number ?? activeId} baru saja berubah status (${
+          found?.status ?? 'tidak tersedia'
+        }). Silakan pilih meja lain.`
+      );
+    }
+  }, []);
+
+  const loadKioskData = useCallback(
+    async (silent = false) => {
+      if (!silent) {
+        setLoading(true);
+        setErrorMsg(null);
+      }
+      try {
+        const bootRes = await axios.get('/api/kiosk/bootstrap', {
+          params: urlBranchId ? { branch_id: urlBranchId } : undefined,
+        });
+        const bootData = bootRes.data?.data;
+        if (!bootData) return;
+
         setBranch(bootData.branch);
         setIsStoreOpen(Boolean(bootData.is_store_open));
         const loadedFloors: FloorArea[] = bootData.floors || [];
+        const loadedTables: FloorTable[] = bootData.tables || [];
         setFloors(loadedFloors);
-        setTables(bootData.tables || []);
+        setTables(loadedTables);
 
-        if (loadedFloors.length > 0) {
-          setSelectedFloorId((prev) => (prev === 'ALL' ? loadedFloors[0].id : prev));
+        validateSelectedTable(loadedTables);
+
+        if (loadedFloors.length > 0 && !hasInitializedFloorRef.current) {
+          setSelectedFloorId(loadedFloors[0].id);
+          hasInitializedFloorRef.current = true;
+        } else if (loadedFloors.length > 0) {
+          setSelectedFloorId((prev) => {
+            if (prev === 'ALL') return prev;
+            return loadedFloors.some((f) => f.id === prev) ? prev : loadedFloors[0].id;
+          });
         }
 
         const catRes = await axios.get('/api/kiosk/menu-catalog', {
           params: { branch_id: bootData.branch.id },
         });
+        if (catRes.data?.version) {
+          catalogVersionRef.current = catRes.data.version;
+        }
         const catData = catRes.data?.data;
-        setMenus(catData?.menus || []);
-        setPackages(catData?.packages || []);
+        if (catData) {
+          setMenus(catData.menus || []);
+          setPackages(catData.packages || []);
+        }
+      } catch (err: any) {
+        if (!silent) {
+          setErrorMsg(
+            err?.response?.data?.message || 'Gagal memuat katalog Kiosk. Periksa koneksi server.'
+          );
+        }
+      } finally {
+        if (!silent) setLoading(false);
       }
-    } catch (err: any) {
-      setErrorMsg(
-        err?.response?.data?.message || 'Gagal memuat katalog Kiosk. Periksa koneksi server.'
-      );
-    } finally {
-      setLoading(false);
+    },
+    [urlBranchId, validateSelectedTable]
+  );
+
+  const refreshCatalogIfChanged = useCallback(async () => {
+    if (!branch?.id || (typeof document !== 'undefined' && document.hidden)) return;
+    try {
+      const res = await axios.get('/api/kiosk/menu-catalog', {
+        params: {
+          branch_id: branch.id,
+          known_version: catalogVersionRef.current || undefined,
+        },
+      });
+      if (res.data?.version) {
+        catalogVersionRef.current = res.data.version;
+      }
+      if (!res.data?.unchanged && res.data?.data) {
+        setMenus(res.data.data.menus || []);
+        setPackages(res.data.data.packages || []);
+      }
+    } catch {
+      // Abaikan gangguan jaringan sementara saat background sync
     }
-  };
+  }, [branch?.id]);
 
+  const refreshTablesSilently = useCallback(async () => {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    try {
+      const params = urlBranchId
+        ? { branch_id: urlBranchId }
+        : branch?.id
+          ? { branch_id: branch.id }
+          : undefined;
+      const res = await axios.get('/api/kiosk/bootstrap', { params });
+      const bootData = res.data?.data;
+      if (!bootData) return;
+
+      setIsStoreOpen(Boolean(bootData.is_store_open));
+      const loadedTables: FloorTable[] = bootData.tables || [];
+      setFloors(bootData.floors || []);
+      setTables(loadedTables);
+
+      validateSelectedTable(loadedTables);
+    } catch {
+      // Abaikan gangguan jaringan sementara
+    }
+  }, [urlBranchId, branch?.id, validateSelectedTable]);
+
+  const resetKioskSession = useCallback(() => {
+    setCompletedReceipt(null);
+    setPendingCheckout(null);
+    setCart([]);
+    setCustomerName('');
+    setSelectedTableId(null);
+    setOrderType('TAKE_AWAY');
+    setSearchQuery('');
+    setSelectedCategory('Semua');
+    setStockWarnings([]);
+    setTableWarning(null);
+    setIsCartOpen(false);
+    setCustomizingMenu(null);
+    idempotencyKeyRef.current = null;
+    setShowTablePickerScreen(false);
+    setShowPromoScreen(true);
+    loadKioskData(true);
+  }, [loadKioskData]);
+
+  const finalizePaidKioskReceipt = useCallback(
+    async (orderNumber: string) => {
+      if (finalizingRef.current) return;
+      finalizingRef.current = true;
+      try {
+        const receiptRes = await axios.get(`/api/kiosk/orders/${orderNumber}/receipt`, {
+          params: { paper: '80mm' },
+        });
+        if (receiptRes.data?.success && receiptRes.data?.data) {
+          setCompletedReceipt(receiptRes.data.data);
+          setPendingCheckout(null);
+          setCart([]);
+          setCustomerName('');
+          setSelectedTableId(null);
+          setStockWarnings([]);
+          setTableWarning(null);
+          idempotencyKeyRef.current = null;
+          loadKioskData(true);
+        }
+      } catch (err: any) {
+        alert(err?.response?.data?.message || 'Gagal memuat struk pengambilan pesanan.');
+      } finally {
+        finalizingRef.current = false;
+      }
+    },
+    [loadKioskData]
+  );
+
+  // Load awal
   useEffect(() => {
-    loadKioskData();
-  }, []);
+    loadKioskData(false);
+  }, [loadKioskData]);
 
+  // Carousel layar promo
   useEffect(() => {
     if (!showPromoScreen) return;
     const interval = setInterval(() => {
@@ -302,30 +456,86 @@ export default function SelfOrderingKioskView() {
     return () => clearInterval(interval);
   }, [showPromoScreen]);
 
-  // Polling otomatis status Midtrans setiap 4 detik saat menunggu pembayaran
+  // Sinkronisasi stok otomatis tiap 6 detik saat di layar menu (View 3)
+  useEffect(() => {
+    if (
+      showPromoScreen ||
+      showTablePickerScreen ||
+      pendingCheckout ||
+      completedReceipt ||
+      submitting ||
+      !branch?.id
+    ) {
+      return;
+    }
+    const timer = setInterval(refreshCatalogIfChanged, 6000);
+    return () => clearInterval(timer);
+  }, [
+    showPromoScreen,
+    showTablePickerScreen,
+    pendingCheckout,
+    completedReceipt,
+    submitting,
+    branch?.id,
+    refreshCatalogIfChanged,
+  ]);
+
+  // Sinkronisasi status meja & shift tiap 5 detik saat layar Pilih Meja (View 2) terbuka
+  useEffect(() => {
+    if (!showTablePickerScreen) return;
+    refreshTablesSilently();
+    const timer = setInterval(refreshTablesSilently, 5000);
+    return () => clearInterval(timer);
+  }, [showTablePickerScreen, refreshTablesSilently]);
+
+  // Auto-reset 60 detik setelah struk lunas muncul
+  useEffect(() => {
+    if (!completedReceipt) return;
+    const timeout = setTimeout(resetKioskSession, 60000);
+    return () => clearTimeout(timeout);
+  }, [completedReceipt, resetKioskSession]);
+
+  // Polling otomatis status Midtrans tanpa overlap (recursive setTimeout)
   useEffect(() => {
     if (!pendingCheckout) return;
+    let cancelled = false;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
 
-    const timer = setInterval(async () => {
+    const poll = async () => {
       try {
         const res = await axios.post(
           `/api/payments/midtrans/${pendingCheckout.order_number}/sync`
         );
-        if (res.data?.data?.status === 'PAID') {
-          clearInterval(timer);
+        const status = res.data?.data?.status;
+        if (cancelled) return;
+
+        if (status === 'PAID') {
           await finalizePaidKioskReceipt(pendingCheckout.order_number);
-        } else if (['CANCELLED', 'EXPIRED', 'DENY', 'EXPIRE'].includes(res.data?.data?.status)) {
-          clearInterval(timer);
+          return;
+        }
+        if (['CANCELLED', 'EXPIRED', 'DENY', 'EXPIRE', 'VOIDED', 'FAILED'].includes(status)) {
           setPendingCheckout(null);
-          alert('Waktu pembayaran habis atau pesanan dibatalkan. Silakan ulangi checkout — keranjang Anda tetap tersimpan.');
+          idempotencyKeyRef.current = null;
+          alert(
+            'Waktu pembayaran habis atau pesanan dibatalkan. Silakan ulangi checkout — keranjang Anda tetap tersimpan.'
+          );
+          return;
         }
       } catch {
         // Abaikan error jaringan sesaat saat polling
       }
-    }, 4000);
 
-    return () => clearInterval(timer);
-  }, [pendingCheckout]);
+      if (!cancelled) {
+        timeoutId = setTimeout(poll, 4000);
+      }
+    };
+
+    timeoutId = setTimeout(poll, 4000);
+    return () => {
+      cancelled = true;
+      if (timeoutId) clearTimeout(timeoutId);
+    };
+  }, [pendingCheckout, finalizePaidKioskReceipt]);
 
   const loadMidtransSnapScript = (clientKey?: string): Promise<void> => {
     return new Promise((resolve) => {
@@ -333,11 +543,38 @@ export default function SelfOrderingKioskView() {
         resolve();
         return;
       }
-      const existing = document.getElementById('midtrans-snap-script');
+
+      let settled = false;
+      const done = () => {
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      };
+
+      const timeout = setTimeout(done, 10000);
+      const existing = document.getElementById('midtrans-snap-script') as HTMLScriptElement | null;
       if (existing) {
-        existing.addEventListener('load', () => resolve());
+        existing.addEventListener(
+          'load',
+          () => {
+            clearTimeout(timeout);
+            done();
+          },
+          { once: true }
+        );
+        existing.addEventListener(
+          'error',
+          () => {
+            clearTimeout(timeout);
+            existing.remove();
+            done();
+          },
+          { once: true }
+        );
         return;
       }
+
       const isProd = !clientKey.startsWith('SB-');
       const script = document.createElement('script');
       script.id = 'midtrans-snap-script';
@@ -345,28 +582,17 @@ export default function SelfOrderingKioskView() {
         ? 'https://app.midtrans.com/snap/snap.js'
         : 'https://app.sandbox.midtrans.com/snap/snap.js';
       script.setAttribute('data-client-key', clientKey);
-      script.onload = () => resolve();
-      script.onerror = () => resolve();
+      script.onload = () => {
+        clearTimeout(timeout);
+        done();
+      };
+      script.onerror = () => {
+        clearTimeout(timeout);
+        script.remove();
+        done();
+      };
       document.body.appendChild(script);
     });
-  };
-
-  const finalizePaidKioskReceipt = async (orderNumber: string) => {
-    try {
-      const receiptRes = await axios.get(`/api/kiosk/orders/${orderNumber}/receipt`, {
-        params: { paper: '80mm' },
-      });
-      if (receiptRes.data?.success && receiptRes.data?.data) {
-        setCompletedReceipt(receiptRes.data.data);
-        setPendingCheckout(null);
-        setCart([]);
-        setCustomerName('');
-        setSelectedTableId(null);
-        loadKioskData();
-      }
-    } catch (err: any) {
-      alert(err?.response?.data?.message || 'Gagal memuat struk pengambilan pesanan.');
-    }
   };
 
   const handleManualSyncPayment = async () => {
@@ -376,10 +602,17 @@ export default function SelfOrderingKioskView() {
       const res = await axios.post(
         `/api/payments/midtrans/${pendingCheckout.order_number}/sync`
       );
-      if (res.data?.data?.status === 'PAID') {
+      const status = res.data?.data?.status;
+      if (status === 'PAID') {
         await finalizePaidKioskReceipt(pendingCheckout.order_number);
+      } else if (['CANCELLED', 'EXPIRED', 'DENY', 'EXPIRE', 'VOIDED', 'FAILED'].includes(status)) {
+        setPendingCheckout(null);
+        idempotencyKeyRef.current = null;
+        alert('Waktu pembayaran habis atau pesanan dibatalkan. Silakan ulangi checkout.');
       } else {
-        alert('Pembayaran belum terdeteksi lunas di Midtrans. Silakan selesaikan pembayaran terlebih dahulu.');
+        alert(
+          'Pembayaran belum terdeteksi lunas di Midtrans. Silakan selesaikan pembayaran terlebih dahulu.'
+        );
       }
     } catch (err: any) {
       alert(err?.response?.data?.message || 'Gagal memeriksa status pembayaran Midtrans.');
@@ -392,12 +625,13 @@ export default function SelfOrderingKioskView() {
     window.print();
   };
 
-  const handleStartOrdering = (chosenType?: 'DINE_IN' | 'TAKE_AWAY') => {
-    const targetType = chosenType || 'TAKE_AWAY';
-    setOrderType(targetType);
+  const handleStartOrdering = (chosenType: 'DINE_IN' | 'TAKE_AWAY') => {
+    setOrderType(chosenType);
     setShowPromoScreen(false);
+    idempotencyKeyRef.current = null;
+    loadKioskData(true);
 
-    if (targetType === 'DINE_IN') {
+    if (chosenType === 'DINE_IN') {
       if (floors.length > 0 && selectedFloorId === 'ALL') {
         setSelectedFloorId(floors[0].id);
       }
@@ -405,8 +639,19 @@ export default function SelfOrderingKioskView() {
     } else {
       setShowTablePickerScreen(false);
       setSelectedTableId(null);
+      setTableWarning(null);
     }
   };
+
+  const getCartQtyForMenu = useCallback(
+    (menuItemId: number, excludeKey?: string) =>
+      cart.reduce(
+        (sum, item) =>
+          item.menu_item_id === menuItemId && item.key !== excludeKey ? sum + item.qty : sum,
+        0
+      ),
+    [cart]
+  );
 
   const activeFloor = useMemo(() => {
     if (selectedFloorId === 'ALL') {
@@ -476,8 +721,24 @@ export default function SelfOrderingKioskView() {
     return packages.filter((p) => !q || p.name.toLowerCase().includes(q));
   }, [packages, selectedCategory, searchQuery]);
 
+  const modalRemainingPortions = useMemo(() => {
+    if (!customizingMenu) return 99;
+    if (customizingMenu.available_portions === null) return 99;
+    return Math.max(
+      0,
+      Math.min(99, customizingMenu.available_portions - getCartQtyForMenu(customizingMenu.id))
+    );
+  }, [customizingMenu, getCartQtyForMenu]);
+
   const openMenuCustomizer = (menu: KioskMenu) => {
     if (!menu.is_in_stock) return;
+    if (
+      menu.available_portions !== null &&
+      menu.available_portions - getCartQtyForMenu(menu.id) <= 0
+    ) {
+      alert(`Stok ${menu.name} yang tersedia (${menu.available_portions} porsi) sudah seluruhnya ada di keranjang.`);
+      return;
+    }
     setCustomizingMenu(menu);
     setModalQty(1);
     setModalExtraIds([]);
@@ -486,20 +747,30 @@ export default function SelfOrderingKioskView() {
 
   const handleConfirmCustomize = () => {
     if (!customizingMenu) return;
+    if (modalRemainingPortions <= 0) {
+      setCustomizingMenu(null);
+      return;
+    }
+
+    const safeQty = Math.min(modalQty, modalRemainingPortions);
     const chosenExtras = customizingMenu.extras.filter((e) =>
       modalExtraIds.includes(e.id)
     );
     const extrasPrice = chosenExtras.reduce((sum, e) => sum + e.price, 0);
     const unitPrice = customizingMenu.selling_price + extrasPrice;
     const sortedExtraIds = [...modalExtraIds].sort((a, b) => a - b);
-    const key = `menu-${customizingMenu.id}-ext-[${sortedExtraIds.join(',')}]-note-${modalNotes.trim()}`;
+    const trimmedNotes = modalNotes.trim();
+    const key = `menu-${customizingMenu.id}-ext-[${sortedExtraIds.join(',')}]-note-${trimmedNotes}`;
+
+    idempotencyKeyRef.current = null;
+    setStockWarnings([]);
 
     setCart((prev) => {
       const existingIdx = prev.findIndex((c) => c.key === key);
       if (existingIdx > -1) {
-        const updated = [...prev];
-        updated[existingIdx].qty += modalQty;
-        return updated;
+        return prev.map((item, idx) =>
+          idx === existingIdx ? { ...item, qty: item.qty + safeQty } : item
+        );
       }
       return [
         ...prev,
@@ -508,8 +779,8 @@ export default function SelfOrderingKioskView() {
           menu_item_id: customizingMenu.id,
           name: customizingMenu.name,
           unit_price: unitPrice,
-          qty: modalQty,
-          notes: modalNotes.trim(),
+          qty: safeQty,
+          notes: trimmedNotes,
           extra_ids: sortedExtraIds,
           extra_names: chosenExtras.map((e) => e.name),
         },
@@ -520,13 +791,27 @@ export default function SelfOrderingKioskView() {
   };
 
   const handleAddPackage = (pkg: KioskPackage) => {
+    const pkgMenu = menus.find((m) => m.id === pkg.menu_item_id);
+    if (pkgMenu && !pkgMenu.is_in_stock) return;
+    if (
+      pkgMenu &&
+      pkgMenu.available_portions !== null &&
+      pkgMenu.available_portions - getCartQtyForMenu(pkg.menu_item_id) <= 0
+    ) {
+      alert(`Stok ${pkg.name} yang tersedia sudah seluruhnya ada di keranjang.`);
+      return;
+    }
+
     const key = `pkg-${pkg.id}`;
+    idempotencyKeyRef.current = null;
+    setStockWarnings([]);
+
     setCart((prev) => {
       const idx = prev.findIndex((c) => c.key === key);
       if (idx > -1) {
-        const updated = [...prev];
-        updated[idx].qty += 1;
-        return updated;
+        return prev.map((item, i) =>
+          i === idx ? { ...item, qty: Math.min(99, item.qty + 1) } : item
+        );
       }
       return [
         ...prev,
@@ -546,6 +831,27 @@ export default function SelfOrderingKioskView() {
   };
 
   const updateCartQty = (key: string, delta: number) => {
+    const target = cart.find((i) => i.key === key);
+    if (!target) return;
+
+    if (delta > 0) {
+      const menuInfo = menus.find((m) => m.id === target.menu_item_id);
+      const maxAllowed =
+        menuInfo && menuInfo.available_portions !== null
+          ? Math.min(99, menuInfo.available_portions)
+          : 99;
+      const otherQty = getCartQtyForMenu(target.menu_item_id, key);
+      if (otherQty + target.qty + delta > maxAllowed) {
+        alert(
+          `Jumlah maksimal untuk ${target.name} adalah ${maxAllowed} porsi sesuai stok tersedia.`
+        );
+        return;
+      }
+    }
+
+    idempotencyKeyRef.current = null;
+    setStockWarnings([]);
+
     setCart((prev) =>
       prev
         .map((item) =>
@@ -569,7 +875,7 @@ export default function SelfOrderingKioskView() {
   }, [cart, orderType, branch]);
 
   const handleSubmitOrder = async () => {
-    if (!branch || cart.length === 0) return;
+    if (!branch || cart.length === 0 || !isStoreOpen) return;
     if (orderType === 'DINE_IN' && !selectedTableId) {
       setIsCartOpen(false);
       setShowTablePickerScreen(true);
@@ -577,13 +883,20 @@ export default function SelfOrderingKioskView() {
     }
 
     setSubmitting(true);
+    setStockWarnings([]);
+
+    if (!idempotencyKeyRef.current) {
+      idempotencyKeyRef.current = generateIdempotencyKey();
+    }
+
     try {
-      // Jangan kirim harga dari FE; server menghitung harga & total murni dari database
+      // Server menghitung harga & total murni dari database
       const payload = {
         branch_id: branch.id,
         order_type: orderType,
         table_id: orderType === 'DINE_IN' ? selectedTableId : null,
         customer_name: customerName.trim() || null,
+        idempotency_key: idempotencyKeyRef.current,
         items: cart.map((c) => ({
           menu_item_id: c.menu_item_id,
           qty: c.qty,
@@ -617,8 +930,16 @@ export default function SelfOrderingKioskView() {
       if (window.snap && snapToken) {
         window.snap.pay(snapToken, {
           onSuccess: async () => {
-            await axios.post(`/api/payments/midtrans/${orderData.order_number}/sync`);
-            await finalizePaidKioskReceipt(orderData.order_number);
+            try {
+              const syncRes = await axios.post(
+                `/api/payments/midtrans/${orderData.order_number}/sync`
+              );
+              if (syncRes.data?.data?.status === 'PAID') {
+                await finalizePaidKioskReceipt(orderData.order_number);
+              }
+            } catch {
+              // Biarkan polling latar belakang melanjutkan
+            }
           },
           onPending: () => {
             // Tetap di layar pendingCheckout untuk menunggu pembayaran
@@ -629,31 +950,57 @@ export default function SelfOrderingKioskView() {
         });
       }
     } catch (err: any) {
+      const status = err?.response?.status;
       const errData = err?.response?.data;
 
+      if (errData?.error_code === 'DUPLICATE_ORDER' && errData?.data?.order_number) {
+        if (errData.data.status === 'PAID') {
+          await finalizePaidKioskReceipt(errData.data.order_number);
+        } else {
+          setIsCartOpen(false);
+          alert(`${errData.message} (Order: ${errData.data.order_number})`);
+        }
+        return;
+      }
+
+      if (errData?.error_code === 'ORDER_IN_PROGRESS') {
+        alert(errData.message || 'Pesanan sedang diproses. Mohon tunggu sebentar.');
+        return;
+      }
+
       if (errData?.error_code === 'TABLE_UNAVAILABLE') {
+        idempotencyKeyRef.current = null;
         setTableWarning(errData.message);
         setSelectedTableId(null);
         setIsCartOpen(false);
-        await loadKioskData();
+        await loadKioskData(true);
         setShowTablePickerScreen(true);
         return;
       }
 
       if (errData?.error_code === 'OUT_OF_STOCK') {
+        idempotencyKeyRef.current = null;
         setStockWarnings(errData.out_of_stock_items || []);
-        // Refresh katalog di background tanpa menghapus keranjang
         if (branch) {
           axios
             .get('/api/kiosk/menu-catalog', { params: { branch_id: branch.id } })
             .then((catRes) => {
+              if (catRes.data?.version) {
+                catalogVersionRef.current = catRes.data.version;
+              }
               const catData = catRes.data?.data;
-              setMenus(catData?.menus || []);
-              setPackages(catData?.packages || []);
+              if (catData) {
+                setMenus(catData.menus || []);
+                setPackages(catData.packages || []);
+              }
             })
-            .catch(() => { });
+            .catch(() => {});
         }
         return;
+      }
+
+      if (status && status >= 400 && status < 500) {
+        idempotencyKeyRef.current = null;
       }
 
       alert(errData?.message || 'Gagal memproses pesanan.');
@@ -667,10 +1014,7 @@ export default function SelfOrderingKioskView() {
   // =========================================================================
   if (showPromoScreen) {
     return (
-      <div
-        onClick={() => handleStartOrdering('TAKE_AWAY')}
-        className="relative h-screen w-screen overflow-hidden bg-black font-sans select-none cursor-pointer"
-      >
+      <div className="relative h-screen w-screen overflow-hidden bg-black font-sans select-none">
         <Head title="Self-Ordering Kiosk" />
 
         {PROMO_IMAGES.map((slide, idx) => (
@@ -678,20 +1022,18 @@ export default function SelfOrderingKioskView() {
             key={slide.id}
             src={slide.imageUrl}
             alt={slide.alt}
-            className={`absolute inset-0 h-full w-full object-cover transition-all duration-1000 ease-out ${idx === activeSlideIdx
-              ? 'opacity-100 scale-105'
-              : 'opacity-0 scale-100 pointer-events-none'
-              }`}
+            className={`absolute inset-0 h-full w-full object-cover transition-all duration-1000 ease-out ${
+              idx === activeSlideIdx
+                ? 'opacity-100 scale-105'
+                : 'opacity-0 scale-100 pointer-events-none'
+            }`}
           />
         ))}
 
         <div className="absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-black/60 to-transparent pointer-events-none" />
         <div className="absolute inset-x-0 bottom-0 h-72 bg-gradient-to-t from-black/90 via-black/55 to-transparent pointer-events-none" />
 
-        <div
-          onClick={(e) => e.stopPropagation()}
-          className="relative z-10 flex items-center justify-between px-6 lg:px-10 pt-6"
-        >
+        <div className="relative z-10 flex items-center justify-between px-6 lg:px-10 pt-6">
           <Link
             href="/dashboard"
             className="p-3 rounded-2xl bg-black/40 hover:bg-black/65 backdrop-blur-md text-white border border-white/15 transition-colors"
@@ -707,12 +1049,11 @@ export default function SelfOrderingKioskView() {
 
         <button
           type="button"
-          onClick={(e) => {
-            e.stopPropagation();
+          onClick={() =>
             setActiveSlideIdx(
               (prev) => (prev - 1 + PROMO_IMAGES.length) % PROMO_IMAGES.length
-            );
-          }}
+            )
+          }
           className="absolute left-5 top-1/2 -translate-y-1/2 z-10 p-3.5 rounded-full bg-black/35 hover:bg-black/60 backdrop-blur-md text-white border border-white/15 transition-all"
           aria-label="Slide Sebelumnya"
         >
@@ -721,30 +1062,27 @@ export default function SelfOrderingKioskView() {
 
         <button
           type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            setActiveSlideIdx((prev) => (prev + 1) % PROMO_IMAGES.length);
-          }}
+          onClick={() =>
+            setActiveSlideIdx((prev) => (prev + 1) % PROMO_IMAGES.length)
+          }
           className="absolute right-5 top-1/2 -translate-y-1/2 z-10 p-3.5 rounded-full bg-black/35 hover:bg-black/60 backdrop-blur-md text-white border border-white/15 transition-all"
           aria-label="Slide Berikutnya"
         >
           <ChevronRight size={26} />
         </button>
 
-        <div
-          onClick={(e) => e.stopPropagation()}
-          className="absolute inset-x-0 bottom-0 z-10 px-6 lg:px-12 pb-8 pt-4 flex flex-col items-center gap-6"
-        >
+        <div className="absolute inset-x-0 bottom-0 z-10 px-6 lg:px-12 pb-8 pt-4 flex flex-col items-center gap-6">
           <div className="flex items-center gap-2.5">
             {PROMO_IMAGES.map((s, idx) => (
               <button
                 key={s.id}
                 type="button"
                 onClick={() => setActiveSlideIdx(idx)}
-                className={`h-2.5 rounded-full transition-all ${idx === activeSlideIdx
-                  ? 'w-10 bg-white shadow'
-                  : 'w-2.5 bg-white/45 hover:bg-white/75'
-                  }`}
+                className={`h-2.5 rounded-full transition-all ${
+                  idx === activeSlideIdx
+                    ? 'w-10 bg-white shadow'
+                    : 'w-2.5 bg-white/45 hover:bg-white/75'
+                }`}
                 aria-label={`Slide ${idx + 1}`}
               />
             ))}
@@ -803,11 +1141,12 @@ export default function SelfOrderingKioskView() {
   }
 
   // =========================================================================
-  // VIEW 2: PILIH MEJA DINE-IN DENGAN DENAH LANTAI & POSISI MEJA
+  // VIEW 2: PILIH MEJA DINE-IN (DENAH VISUAL + FALLBACK GRID)
   // =========================================================================
   if (showTablePickerScreen) {
     const availableCount = tables.filter((t) => t.status === 'AVAILABLE').length;
     const activeFloorImage = activeFloor?.layout_image_url || null;
+    const showVisualMap = Boolean(activeFloorImage && selectedFloorId !== 'ALL');
 
     return (
       <div className="min-h-screen bg-slate-100 text-slate-900 flex flex-col font-sans select-none">
@@ -847,7 +1186,7 @@ export default function SelfOrderingKioskView() {
           <div className="flex items-center gap-2.5">
             <button
               type="button"
-              onClick={loadKioskData}
+              onClick={() => loadKioskData(false)}
               className="p-2.5 bg-slate-100 hover:bg-slate-200 rounded-xl text-slate-600 transition-colors"
               title="Refresh Status Meja"
             >
@@ -859,6 +1198,8 @@ export default function SelfOrderingKioskView() {
               onClick={() => {
                 setOrderType('TAKE_AWAY');
                 setSelectedTableId(null);
+                setTableWarning(null);
+                idempotencyKeyRef.current = null;
                 setShowTablePickerScreen(false);
               }}
               className="px-4 py-2.5 rounded-xl bg-amber-100 hover:bg-amber-200 text-amber-900 font-extrabold text-xs flex items-center gap-1.5 transition-colors"
@@ -878,10 +1219,11 @@ export default function SelfOrderingKioskView() {
                   key={fl.id}
                   type="button"
                   onClick={() => setSelectedFloorId(fl.id)}
-                  className={`px-4 py-2 rounded-xl text-xs font-extrabold transition-all flex items-center gap-1.5 ${isTabActive
-                    ? 'bg-indigo-600 text-white shadow-sm'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                    }`}
+                  className={`px-4 py-2 rounded-xl text-xs font-extrabold transition-all flex items-center gap-1.5 ${
+                    isTabActive
+                      ? 'bg-indigo-600 text-white shadow-sm'
+                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                  }`}
                 >
                   <Layers size={14} />
                   {fl.name} ({count})
@@ -893,10 +1235,11 @@ export default function SelfOrderingKioskView() {
               <button
                 type="button"
                 onClick={() => setSelectedFloorId('ALL')}
-                className={`px-4 py-2 rounded-xl text-xs font-extrabold transition-all ${selectedFloorId === 'ALL'
-                  ? 'bg-indigo-600 text-white shadow-sm'
-                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                  }`}
+                className={`px-4 py-2 rounded-xl text-xs font-extrabold transition-all ${
+                  selectedFloorId === 'ALL'
+                    ? 'bg-indigo-600 text-white shadow-sm'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
               >
                 Semua Lantai ({tables.length})
               </button>
@@ -932,72 +1275,141 @@ export default function SelfOrderingKioskView() {
               </button>
             </div>
           )}
+
           {loading ? (
             <div className="py-20 flex flex-col items-center justify-center text-slate-500 gap-3">
               <Loader2 size={34} className="animate-spin text-indigo-600" />
               <p className="text-sm font-semibold">Memuat denah & posisi meja restoran...</p>
             </div>
-          ) : (
-            activeFloorImage &&
-            selectedFloorId !== 'ALL' && (
-              <div className="bg-white rounded-3xl border border-slate-200 p-5 shadow-sm space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span className="font-extrabold text-slate-800 flex items-center gap-1.5">
-                    <MapPin size={15} className="text-indigo-600" /> Denah Visual{' '}
-                    {activeFloor?.name}
-                  </span>
-                  <span className="text-slate-500">
-                    Ketuk pin meja berwarna hijau sesuai posisi di denah untuk memilih
-                  </span>
-                </div>
+          ) : filteredTablesForPicker.length === 0 ? (
+            <div className="py-20 bg-white rounded-3xl border border-slate-200 flex flex-col items-center justify-center text-slate-500 gap-2">
+              <Utensils size={32} className="text-slate-300" />
+              <p className="text-sm font-bold text-slate-700">Belum ada meja pada area ini</p>
+              <p className="text-xs">Pilih lantai lain atau ubah pesanan ke Take Away.</p>
+            </div>
+          ) : showVisualMap ? (
+            <div className="bg-white rounded-3xl border border-slate-200 p-5 shadow-sm space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-extrabold text-slate-800 flex items-center gap-1.5">
+                  <MapPin size={15} className="text-indigo-600" /> Denah Visual{' '}
+                  {activeFloor?.name}
+                </span>
+                <span className="text-slate-500">
+                  Ketuk pin meja berwarna hijau sesuai posisi di denah untuk memilih
+                </span>
+              </div>
 
-                <div className="w-full rounded-2xl bg-slate-100/90 border border-slate-200 p-2 sm:p-4 flex justify-center items-center overflow-hidden">
-                  <div className="relative inline-block max-w-full rounded-xl overflow-hidden shadow-md select-none ring-1 ring-slate-300">
-                    <img
-                      src={activeFloorImage}
-                      alt={`Denah ${activeFloor?.name || 'Lantai'}`}
-                      className="block w-auto h-auto max-w-full max-h-[540px] pointer-events-none"
-                    />
+              <div className="w-full rounded-2xl bg-slate-100/90 border border-slate-200 p-2 sm:p-4 flex justify-center items-center overflow-hidden">
+                <div className="relative inline-block max-w-full rounded-xl overflow-hidden shadow-md select-none ring-1 ring-slate-300">
+                  <img
+                    src={activeFloorImage!}
+                    alt={`Denah ${activeFloor?.name || 'Lantai'}`}
+                    className="block w-auto h-auto max-w-full max-h-[540px] pointer-events-none"
+                  />
 
-                    {filteredTablesForPicker.map((t) => {
-                      const isAvail = t.status === 'AVAILABLE';
-                      const isPicked = selectedTableId === t.id;
-                      const isOccupied = t.status === 'OCCUPIED';
+                  {filteredTablesForPicker.map((t) => {
+                    const isAvail = t.status === 'AVAILABLE';
+                    const isPicked = selectedTableId === t.id;
+                    const isOccupied = t.status === 'OCCUPIED';
 
-                      return (
-                        <button
-                          key={t.id}
-                          type="button"
-                          disabled={!isAvail}
-                          onClick={() => setSelectedTableId(t.id)}
-                          style={{ left: `${t.pos_x}%`, top: `${t.pos_y}%` }}
-                          title={
-                            isAvail
-                              ? `Pilih Meja ${t.number} (${t.capacity} Orang)`
-                              : `Meja ${t.number} (${t.status})`
-                          }
-                          className={`-translate-x-1/2 -translate-y-1/2 absolute border-2 shadow-lg text-[clamp(9px,0.8vw,11px)] font-extrabold flex flex-col items-center leading-tight transition-all ${getPinShapeClasses(
-                            t.shape
-                          )} ${isPicked
-                            ? 'bg-indigo-600 border-white text-white scale-115 ring-4 ring-amber-400 z-20'
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        disabled={!isAvail}
+                        onClick={() => {
+                          setSelectedTableId(t.id);
+                          setTableWarning(null);
+                          idempotencyKeyRef.current = null;
+                        }}
+                        style={{ left: `${t.pos_x}%`, top: `${t.pos_y}%` }}
+                        title={
+                          isAvail
+                            ? `Pilih Meja ${t.number} (${t.capacity} Orang)`
+                            : `Meja ${t.number} (${t.status})`
+                        }
+                        className={`-translate-x-1/2 -translate-y-1/2 absolute border-2 shadow-lg text-[clamp(9px,0.8vw,11px)] font-extrabold flex flex-col items-center leading-tight transition-all ${getPinShapeClasses(
+                          t.shape
+                        )} ${
+                          isPicked
+                            ? 'bg-indigo-600 border-white text-white scale-110 ring-4 ring-amber-400 z-20'
                             : isAvail
                               ? 'bg-emerald-600 hover:bg-emerald-500 border-white text-white hover:scale-110 z-10 cursor-pointer'
                               : isOccupied
                                 ? 'bg-rose-600/85 border-white/80 text-white cursor-not-allowed opacity-85'
                                 : 'bg-slate-400/85 border-white/80 text-white cursor-not-allowed opacity-80'
-                            }`}
-                        >
-                          <span>M-{t.number}</span>
-                          <span className="text-[clamp(8px,0.65vw,9px)] opacity-90 font-semibold">
-                            {t.capacity}p
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
+                        }`}
+                      >
+                        <span>M-{t.number}</span>
+                        <span className="text-[clamp(8px,0.65vw,9px)] opacity-90 font-semibold">
+                          {t.capacity}p
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
-            )
+            </div>
+          ) : (
+            <div className="bg-white rounded-3xl border border-slate-200 p-5 shadow-sm space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="font-extrabold text-slate-800 flex items-center gap-1.5">
+                  <Layers size={15} className="text-indigo-600" />{' '}
+                  {selectedFloorId === 'ALL'
+                    ? 'Daftar Semua Meja'
+                    : `Daftar Meja ${activeFloor?.name || ''}`}
+                </span>
+                <span className="text-slate-500">
+                  Ketuk kartu meja yang tersedia untuk memilih
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
+                {filteredTablesForPicker.map((t) => {
+                  const isAvail = t.status === 'AVAILABLE';
+                  const isPicked = selectedTableId === t.id;
+                  const isOccupied = t.status === 'OCCUPIED';
+
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      disabled={!isAvail}
+                      onClick={() => {
+                        setSelectedTableId(t.id);
+                        setTableWarning(null);
+                        idempotencyKeyRef.current = null;
+                      }}
+                      className={`p-4 rounded-2xl border-2 text-left transition-all ${
+                        isPicked
+                          ? 'border-indigo-600 bg-indigo-50 ring-2 ring-amber-400 shadow-md'
+                          : isAvail
+                            ? 'border-emerald-200 bg-emerald-50/50 hover:border-emerald-500 cursor-pointer'
+                            : 'border-slate-200 bg-slate-100 opacity-65 cursor-not-allowed'
+                      }`}
+                    >
+                      <p className="text-base font-black text-slate-900">Meja {t.number}</p>
+                      <p className="text-[11px] font-semibold text-slate-500">
+                        {t.floor_name} • {t.capacity} Org
+                      </p>
+                      <span
+                        className={`inline-block mt-2.5 text-[10px] font-extrabold px-2 py-0.5 rounded-full ${
+                          isPicked
+                            ? 'bg-indigo-600 text-white'
+                            : isAvail
+                              ? 'bg-emerald-600 text-white'
+                              : isOccupied
+                                ? 'bg-rose-500 text-white'
+                                : 'bg-slate-400 text-white'
+                        }`}
+                      >
+                        {isPicked ? 'DIPILIH' : t.status}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           )}
         </div>
 
@@ -1013,7 +1425,9 @@ export default function SelfOrderingKioskView() {
               </p>
             ) : (
               <p className="text-sm font-bold text-slate-400">
-                Ketuk salah satu meja hijau pada denah di atas
+                {showVisualMap
+                  ? 'Ketuk salah satu meja hijau pada denah di atas'
+                  : 'Ketuk salah satu kartu meja yang tersedia di atas'}
               </p>
             )}
           </div>
@@ -1035,6 +1449,8 @@ export default function SelfOrderingKioskView() {
   // =========================================================================
   // VIEW 3: KATALOG MENU & PEMESANAN KIOSK
   // =========================================================================
+  const printWidth = completedReceipt?.paper_width === '58mm' ? '58mm' : '80mm';
+
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900 flex flex-col font-sans select-none">
       <Head title="Self-Ordering Kiosk Touchscreen" />
@@ -1053,7 +1469,7 @@ export default function SelfOrderingKioskView() {
             position: fixed !important;
             left: 0 !important;
             top: 0 !important;
-            width: 80mm !important;
+            width: ${printWidth} !important;
             padding: 4mm !important;
             margin: 0 !important;
             background: #ffffff !important;
@@ -1083,10 +1499,11 @@ export default function SelfOrderingKioskView() {
                 {branch ? branch.name.toUpperCase() : 'MESIN KIOSK MANDIRI #01'}
               </h1>
               <span
-                className={`text-[10px] font-extrabold px-2.5 py-0.5 rounded-full ${isStoreOpen
-                  ? 'bg-emerald-100 text-emerald-700'
-                  : 'bg-rose-100 text-rose-700'
-                  }`}
+                className={`text-[10px] font-extrabold px-2.5 py-0.5 rounded-full ${
+                  isStoreOpen
+                    ? 'bg-emerald-100 text-emerald-700'
+                    : 'bg-rose-100 text-rose-700'
+                }`}
               >
                 {isStoreOpen ? 'ONLINE • SIAP TERIMA PESANAN' : 'SHIFT KASIR TUTUP'}
               </span>
@@ -1113,35 +1530,43 @@ export default function SelfOrderingKioskView() {
 
           <div className="hidden md:flex bg-slate-100 p-1 rounded-xl border border-slate-200">
             <button
+              type="button"
               onClick={() => {
                 setOrderType('TAKE_AWAY');
                 setSelectedTableId(null);
+                setTableWarning(null);
+                idempotencyKeyRef.current = null;
               }}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all ${orderType === 'TAKE_AWAY'
-                ? 'bg-indigo-600 text-white shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
-                }`}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all ${
+                orderType === 'TAKE_AWAY'
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
             >
               <ShoppingBag size={14} /> Take Away
             </button>
             <button
+              type="button"
               onClick={() => {
                 setOrderType('DINE_IN');
+                idempotencyKeyRef.current = null;
                 if (!selectedTableId) {
                   setShowTablePickerScreen(true);
                 }
               }}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all ${orderType === 'DINE_IN'
-                ? 'bg-indigo-600 text-white shadow-sm'
-                : 'text-slate-600 hover:text-slate-900'
-                }`}
+              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-all ${
+                orderType === 'DINE_IN'
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
             >
               <Utensils size={14} /> Dine-In
             </button>
           </div>
 
           <button
-            onClick={loadKioskData}
+            type="button"
+            onClick={() => loadKioskData(false)}
             className="p-2.5 bg-slate-100 hover:bg-slate-200 rounded-xl text-slate-600 transition-colors"
             title="Refresh Katalog & Stok"
           >
@@ -1158,7 +1583,8 @@ export default function SelfOrderingKioskView() {
         <div className="bg-amber-50 border-b border-amber-200 px-8 py-3 flex items-center gap-3 text-amber-800 text-xs font-semibold">
           <AlertCircle size={18} className="text-amber-600 shrink-0" />
           <span>
-            Perhatian: Kasir cabang belum membuka shift (`OPEN`). Pesanan Kiosk baru dapat dikirim setelah kasir membuka shift di layar POS.
+            Perhatian: Kasir cabang belum membuka shift (`OPEN`). Pesanan Kiosk baru dapat dikirim
+            setelah kasir membuka shift di layar POS.
           </span>
         </div>
       )}
@@ -1172,11 +1598,13 @@ export default function SelfOrderingKioskView() {
             {categories.map((cat) => (
               <button
                 key={cat}
+                type="button"
                 onClick={() => setSelectedCategory(cat)}
-                className={`w-full text-left px-4 py-3.5 rounded-xl text-xs font-bold transition-all flex items-center justify-between ${selectedCategory === cat
-                  ? 'bg-indigo-600 text-white shadow-md shadow-indigo-200'
-                  : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
-                  }`}
+                className={`w-full text-left px-4 py-3.5 rounded-xl text-xs font-bold transition-all flex items-center justify-between ${
+                  selectedCategory === cat
+                    ? 'bg-indigo-600 text-white shadow-md shadow-indigo-200'
+                    : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
+                }`}
               >
                 <span>{cat}</span>
                 {selectedCategory === cat && <ChevronRight size={16} />}
@@ -1232,7 +1660,8 @@ export default function SelfOrderingKioskView() {
               <AlertCircle size={36} />
               <p className="text-sm font-bold">{errorMsg}</p>
               <button
-                onClick={loadKioskData}
+                type="button"
+                onClick={() => loadKioskData(false)}
                 className="px-4 py-2 bg-indigo-600 text-white rounded-xl text-xs font-bold"
               >
                 Coba Lagi
@@ -1246,104 +1675,143 @@ export default function SelfOrderingKioskView() {
                     <Layers size={15} /> Paket Hemat & Combo Kiosk
                   </h2>
                   <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-                    {filteredPackages.map((pkg) => (
-                      <div
-                        key={pkg.id}
-                        className="bg-gradient-to-br from-indigo-600 to-violet-700 text-white rounded-2xl p-5 shadow-md flex flex-col justify-between"
-                      >
-                        <div>
-                          <span className="text-[10px] font-extrabold uppercase bg-white/20 px-2.5 py-0.5 rounded-full">
-                            PAKET COMBO
-                          </span>
-                          <h3 className="font-extrabold text-base mt-2">{pkg.name}</h3>
-                          <ul className="mt-2 space-y-0.5 text-xs text-indigo-100">
-                            {pkg.items.map((pi, i) => (
-                              <li key={i}>
-                                • {pi.qty}x {pi.name}
-                              </li>
-                            ))}
-                          </ul>
+                    {filteredPackages.map((pkg) => {
+                      const pkgMenu = menus.find((m) => m.id === pkg.menu_item_id);
+                      const pkgOutOfStock = Boolean(pkgMenu && !pkgMenu.is_in_stock);
+                      const pkgMaxed = Boolean(
+                        pkgMenu &&
+                          pkgMenu.available_portions !== null &&
+                          pkgMenu.available_portions - getCartQtyForMenu(pkg.menu_item_id) <= 0
+                      );
+                      const pkgDisabled = pkgOutOfStock || pkgMaxed;
+
+                      return (
+                        <div
+                          key={pkg.id}
+                          className={`bg-gradient-to-br from-indigo-600 to-violet-700 text-white rounded-2xl p-5 shadow-md flex flex-col justify-between ${
+                            pkgOutOfStock ? 'opacity-60' : ''
+                          }`}
+                        >
+                          <div>
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[10px] font-extrabold uppercase bg-white/20 px-2.5 py-0.5 rounded-full">
+                                PAKET COMBO
+                              </span>
+                              {pkgOutOfStock ? (
+                                <span className="text-[10px] font-extrabold bg-rose-500 px-2 py-0.5 rounded">
+                                  STOK HABIS
+                                </span>
+                              ) : pkgMaxed ? (
+                                <span className="text-[10px] font-extrabold bg-amber-400 text-slate-900 px-2 py-0.5 rounded">
+                                  MAKS. DI KERANJANG
+                                </span>
+                              ) : null}
+                            </div>
+                            <h3 className="font-extrabold text-base mt-2">{pkg.name}</h3>
+                            <ul className="mt-2 space-y-0.5 text-xs text-indigo-100">
+                              {pkg.items.map((pi, i) => (
+                                <li key={i}>
+                                  • {pi.qty}x {pi.name}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                          <div className="mt-5 flex items-center justify-between pt-3 border-t border-white/15">
+                            <span className="font-mono font-extrabold text-lg">
+                              Rp {pkg.package_price.toLocaleString('id-ID')}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={pkgDisabled}
+                              onClick={() => handleAddPackage(pkg)}
+                              className="px-4 py-2.5 bg-white text-indigo-700 hover:bg-indigo-50 disabled:bg-white/40 disabled:text-indigo-900/60 disabled:cursor-not-allowed font-extrabold text-xs rounded-xl flex items-center gap-1 shadow-sm active:scale-95 transition-transform"
+                            >
+                              <Plus size={16} /> Pilih Paket
+                            </button>
+                          </div>
                         </div>
-                        <div className="mt-5 flex items-center justify-between pt-3 border-t border-white/15">
-                          <span className="font-mono font-extrabold text-lg">
-                            Rp {pkg.package_price.toLocaleString('id-ID')}
-                          </span>
-                          <button
-                            onClick={() => handleAddPackage(pkg)}
-                            className="px-4 py-2.5 bg-white text-indigo-700 hover:bg-indigo-50 font-extrabold text-xs rounded-xl flex items-center gap-1 shadow-sm active:scale-95 transition-transform"
-                          >
-                            <Plus size={16} /> Pilih Paket
-                          </button>
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}
 
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-                {filteredMenus.map((item) => (
-                  <div
-                    key={item.id}
-                    onClick={() => openMenuCustomizer(item)}
-                    className={`bg-white rounded-2xl p-5 border transition-all flex flex-col justify-between ${item.is_in_stock
-                      ? 'border-slate-200 shadow-sm hover:border-indigo-500 hover:shadow-md cursor-pointer active:scale-[0.99]'
-                      : 'border-slate-200 opacity-60 cursor-not-allowed'
+                {filteredMenus.map((item) => {
+                  const inCart = getCartQtyForMenu(item.id);
+                  const remaining =
+                    item.available_portions !== null
+                      ? Math.max(0, item.available_portions - inCart)
+                      : null;
+                  const isMaxedInCart = item.is_in_stock && remaining !== null && remaining <= 0;
+
+                  return (
+                    <div
+                      key={item.id}
+                      onClick={() => openMenuCustomizer(item)}
+                      className={`bg-white rounded-2xl p-5 border transition-all flex flex-col justify-between ${
+                        item.is_in_stock && !isMaxedInCart
+                          ? 'border-slate-200 shadow-sm hover:border-indigo-500 hover:shadow-md cursor-pointer active:scale-[0.99]'
+                          : 'border-slate-200 opacity-60 cursor-not-allowed'
                       }`}
-                  >
-                    <div>
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[10px] font-bold text-indigo-600 bg-indigo-50 px-2.5 py-0.5 rounded-md">
-                          {item.category_name}
-                        </span>
-                        {!item.is_in_stock ? (
-                          <span className="text-[10px] font-extrabold text-rose-600 bg-rose-50 px-2 py-0.5 rounded">
-                            STOK HABIS
+                    >
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] font-bold text-indigo-600 bg-indigo-50 px-2.5 py-0.5 rounded-md">
+                            {item.category_name}
                           </span>
-                        ) : item.available_portions !== null &&
-                          item.available_portions <= 10 ? (
-                          <span className="text-[10px] font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded">
-                            Sisa {item.available_portions} porsi
-                          </span>
-                        ) : item.is_recommended ? (
-                          <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded">
-                            Favorit
-                          </span>
-                        ) : null}
+                          {!item.is_in_stock ? (
+                            <span className="text-[10px] font-extrabold text-rose-600 bg-rose-50 px-2 py-0.5 rounded">
+                              STOK HABIS
+                            </span>
+                          ) : isMaxedInCart ? (
+                            <span className="text-[10px] font-extrabold text-amber-800 bg-amber-100 px-2 py-0.5 rounded">
+                              MAKS. DI KERANJANG
+                            </span>
+                          ) : remaining !== null && remaining <= 10 ? (
+                            <span className="text-[10px] font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded">
+                              Sisa {remaining} porsi
+                            </span>
+                          ) : item.is_recommended ? (
+                            <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded">
+                              Favorit
+                            </span>
+                          ) : null}
+                        </div>
+
+                        <h3 className="font-bold text-base text-slate-900 mt-2.5">
+                          {item.name}
+                        </h3>
+                        <p className="text-xs text-slate-500 mt-1 line-clamp-2">
+                          {item.description}
+                        </p>
+
+                        {item.extras.length > 0 && (
+                          <p className="text-[11px] text-indigo-600 font-semibold mt-2">
+                            + {item.extras.length} pilihan topping / modifier tersedia
+                          </p>
+                        )}
                       </div>
 
-                      <h3 className="font-bold text-base text-slate-900 mt-2.5">
-                        {item.name}
-                      </h3>
-                      <p className="text-xs text-slate-500 mt-1 line-clamp-2">
-                        {item.description}
-                      </p>
-
-                      {item.extras.length > 0 && (
-                        <p className="text-[11px] text-indigo-600 font-semibold mt-2">
-                          + {item.extras.length} pilihan topping / modifier tersedia
-                        </p>
-                      )}
+                      <div className="mt-5 pt-3 border-t border-slate-100 flex items-center justify-between">
+                        <span className="font-mono font-extrabold text-lg text-indigo-600">
+                          Rp {item.selling_price.toLocaleString('id-ID')}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={!item.is_in_stock || isMaxedInCart}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openMenuCustomizer(item);
+                          }}
+                          className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 text-white font-bold text-xs rounded-xl flex items-center gap-1.5 shadow-sm"
+                        >
+                          <Plus size={16} /> Tambah
+                        </button>
+                      </div>
                     </div>
-
-                    <div className="mt-5 pt-3 border-t border-slate-100 flex items-center justify-between">
-                      <span className="font-mono font-extrabold text-lg text-indigo-600">
-                        Rp {item.selling_price.toLocaleString('id-ID')}
-                      </span>
-                      <button
-                        type="button"
-                        disabled={!item.is_in_stock}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          openMenuCustomizer(item);
-                        }}
-                        className="px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 text-white font-bold text-xs rounded-xl flex items-center gap-1.5 shadow-sm"
-                      >
-                        <Plus size={16} /> Tambah
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
@@ -1353,6 +1821,7 @@ export default function SelfOrderingKioskView() {
       {/* Footer Bar Kiosk Checkout */}
       <div className="h-22 bg-white px-6 lg:px-8 py-3 border-t border-slate-200 flex items-center justify-between shadow-lg shrink-0">
         <button
+          type="button"
           onClick={() => cart.length > 0 && setIsCartOpen(true)}
           className="flex items-center gap-4 text-left group"
         >
@@ -1379,6 +1848,7 @@ export default function SelfOrderingKioskView() {
         </button>
 
         <button
+          type="button"
           disabled={cart.length === 0}
           onClick={() => setIsCartOpen(true)}
           className="px-8 py-4 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-extrabold text-sm rounded-2xl shadow-md flex items-center gap-2 transition-all active:scale-95"
@@ -1405,6 +1875,7 @@ export default function SelfOrderingKioskView() {
                 </p>
               </div>
               <button
+                type="button"
                 onClick={() => setCustomizingMenu(null)}
                 className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600"
               >
@@ -1432,10 +1903,11 @@ export default function SelfOrderingKioskView() {
                                 : [...prev, ext.id]
                             )
                           }
-                          className={`w-full p-3.5 rounded-xl border text-left flex items-center justify-between transition-all ${checked
-                            ? 'border-indigo-600 bg-indigo-50 text-indigo-900 font-bold'
-                            : 'border-slate-200 hover:bg-slate-50 text-slate-700'
-                            }`}
+                          className={`w-full p-3.5 rounded-xl border text-left flex items-center justify-between transition-all ${
+                            checked
+                              ? 'border-indigo-600 bg-indigo-50 text-indigo-900 font-bold'
+                              : 'border-slate-200 hover:bg-slate-50 text-slate-700'
+                          }`}
                         >
                           <span className="text-sm">{ext.name}</span>
                           <span className="font-mono text-xs font-bold text-indigo-600">
@@ -1462,7 +1934,14 @@ export default function SelfOrderingKioskView() {
               </div>
 
               <div className="flex items-center justify-between pt-2">
-                <span className="text-sm font-bold text-slate-700">Jumlah Porsi</span>
+                <div>
+                  <span className="text-sm font-bold text-slate-700">Jumlah Porsi</span>
+                  {customizingMenu.available_portions !== null && (
+                    <p className="text-[11px] text-amber-700 font-semibold">
+                      Maks. dapat ditambah: {modalRemainingPortions} porsi
+                    </p>
+                  )}
+                </div>
                 <div className="flex items-center gap-3">
                   <button
                     type="button"
@@ -1476,8 +1955,11 @@ export default function SelfOrderingKioskView() {
                   </span>
                   <button
                     type="button"
-                    onClick={() => setModalQty((q) => q + 1)}
-                    className="w-10 h-10 rounded-xl bg-indigo-100 hover:bg-indigo-200 text-indigo-700 flex items-center justify-center font-bold"
+                    disabled={modalQty >= modalRemainingPortions}
+                    onClick={() =>
+                      setModalQty((q) => Math.min(modalRemainingPortions, q + 1))
+                    }
+                    className="w-10 h-10 rounded-xl bg-indigo-100 hover:bg-indigo-200 disabled:bg-slate-100 disabled:text-slate-400 text-indigo-700 flex items-center justify-center font-bold"
                   >
                     <Plus size={18} />
                   </button>
@@ -1488,8 +1970,9 @@ export default function SelfOrderingKioskView() {
             <div className="p-6 bg-slate-50 border-t border-slate-200">
               <button
                 type="button"
+                disabled={modalRemainingPortions <= 0}
                 onClick={handleConfirmCustomize}
-                className="w-full py-3.5 bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-sm rounded-2xl shadow-md"
+                className="w-full py-3.5 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 text-white font-extrabold text-sm rounded-2xl shadow-md"
               >
                 Tambahkan ke Pesanan • Rp{' '}
                 {(
@@ -1519,6 +2002,7 @@ export default function SelfOrderingKioskView() {
                 </p>
               </div>
               <button
+                type="button"
                 onClick={() => setIsCartOpen(false)}
                 className="p-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600"
               >
@@ -1527,30 +2011,31 @@ export default function SelfOrderingKioskView() {
             </div>
 
             <div className="flex-1 overflow-y-auto p-6 space-y-6">
-              <div>
-                {stockWarnings.length > 0 && (
-                  <div className="p-4 rounded-2xl bg-rose-50 border border-rose-300 text-rose-900 text-xs space-y-1.5 shadow-sm">
-                    <div className="flex items-center justify-between">
-                      <p className="font-extrabold flex items-center gap-1.5 text-rose-700">
-                        <AlertCircle size={16} /> Stok Berubah — Keranjang Tetap Tersimpan
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => setStockWarnings([])}
-                        className="text-rose-500 hover:text-rose-700"
-                      >
-                        <X size={15} />
-                      </button>
-                    </div>
-                    <ul className="list-disc pl-5 space-y-0.5 text-[11px]">
-                      {stockWarnings.map((w) => (
-                        <li key={w.menu_item_id}>
-                          <strong>{w.menu_name}</strong>: {w.message}
-                        </li>
-                      ))}
-                    </ul>
+              {stockWarnings.length > 0 && (
+                <div className="p-4 rounded-2xl bg-rose-50 border border-rose-300 text-rose-900 text-xs space-y-1.5 shadow-sm">
+                  <div className="flex items-center justify-between">
+                    <p className="font-extrabold flex items-center gap-1.5 text-rose-700">
+                      <AlertCircle size={16} /> Stok Berubah — Keranjang Tetap Tersimpan
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setStockWarnings([])}
+                      className="text-rose-500 hover:text-rose-700"
+                    >
+                      <X size={15} />
+                    </button>
                   </div>
-                )}
+                  <ul className="list-disc pl-5 space-y-0.5 text-[11px]">
+                    {stockWarnings.map((w) => (
+                      <li key={w.menu_item_id}>
+                        <strong>{w.menu_name}</strong>: {w.message}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              <div>
                 <label className="block text-xs font-extrabold uppercase tracking-wider text-slate-500 mb-2">
                   1. Tipe Pesanan
                 </label>
@@ -1560,11 +2045,14 @@ export default function SelfOrderingKioskView() {
                     onClick={() => {
                       setOrderType('TAKE_AWAY');
                       setSelectedTableId(null);
+                      setTableWarning(null);
+                      idempotencyKeyRef.current = null;
                     }}
-                    className={`p-3.5 rounded-2xl border-2 text-left flex items-center gap-3 transition-all ${orderType === 'TAKE_AWAY'
-                      ? 'border-indigo-600 bg-indigo-50 text-indigo-900'
-                      : 'border-slate-200 text-slate-600'
-                      }`}
+                    className={`p-3.5 rounded-2xl border-2 text-left flex items-center gap-3 transition-all ${
+                      orderType === 'TAKE_AWAY'
+                        ? 'border-indigo-600 bg-indigo-50 text-indigo-900'
+                        : 'border-slate-200 text-slate-600'
+                    }`}
                   >
                     <ShoppingBag size={20} className="text-indigo-600" />
                     <div>
@@ -1574,11 +2062,15 @@ export default function SelfOrderingKioskView() {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setOrderType('DINE_IN')}
-                    className={`p-3.5 rounded-2xl border-2 text-left flex items-center gap-3 transition-all ${orderType === 'DINE_IN'
-                      ? 'border-indigo-600 bg-indigo-50 text-indigo-900'
-                      : 'border-slate-200 text-slate-600'
-                      }`}
+                    onClick={() => {
+                      setOrderType('DINE_IN');
+                      idempotencyKeyRef.current = null;
+                    }}
+                    className={`p-3.5 rounded-2xl border-2 text-left flex items-center gap-3 transition-all ${
+                      orderType === 'DINE_IN'
+                        ? 'border-indigo-600 bg-indigo-50 text-indigo-900'
+                        : 'border-slate-200 text-slate-600'
+                    }`}
                   >
                     <Utensils size={20} className="text-indigo-600" />
                     <div>
@@ -1692,7 +2184,7 @@ export default function SelfOrderingKioskView() {
                       QRIS • GoPay • ShopeePay • OVO • Virtual Account
                     </p>
                     <p className="text-[11px] text-slate-500 mt-0.5">
-                      Struk nomor antrean pengambilan otomatis dicetak setelah pembayaran lunas.
+                      Struk nomor antrean pengambilan otomatis muncul setelah pembayaran lunas.
                     </p>
                   </div>
                   <div className="p-2.5 rounded-xl bg-white border border-indigo-200 text-indigo-700 shrink-0 shadow-sm">
@@ -1781,16 +2273,22 @@ export default function SelfOrderingKioskView() {
             </div>
 
             <div className="space-y-2.5">
-              {window.snap && (
+              {window.snap && pendingCheckout.snap_token && (
                 <button
                   type="button"
                   onClick={() =>
                     window.snap?.pay(pendingCheckout.snap_token, {
                       onSuccess: async () => {
-                        await axios.post(
-                          `/api/payments/midtrans/${pendingCheckout.order_number}/sync`
-                        );
-                        await finalizePaidKioskReceipt(pendingCheckout.order_number);
+                        try {
+                          const res = await axios.post(
+                            `/api/payments/midtrans/${pendingCheckout.order_number}/sync`
+                          );
+                          if (res.data?.data?.status === 'PAID') {
+                            await finalizePaidKioskReceipt(pendingCheckout.order_number);
+                          }
+                        } catch {
+                          // Biarkan polling latar belakang melanjutkan
+                        }
                       },
                     })
                   }
@@ -1829,18 +2327,23 @@ export default function SelfOrderingKioskView() {
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setPendingCheckout(null)}
-              className="text-xs font-bold text-slate-400 hover:text-slate-600"
-            >
-              Tutup & Ubah Pesanan
-            </button>
+            <div className="space-y-1">
+              <button
+                type="button"
+                onClick={() => setPendingCheckout(null)}
+                className="text-xs font-bold text-slate-400 hover:text-slate-600"
+              >
+                Tutup & Ubah Pesanan
+              </button>
+              <p className="text-[10px] text-slate-400">
+                Order sebelumnya akan tetap berstatus menunggu hingga batas waktu Midtrans berakhir.
+              </p>
+            </div>
           </div>
         </div>
       )}
 
-      {/* MODAL 4: Struk Pengambilan Pesanan Kiosk (Thermal 80mm Printable) */}
+      {/* MODAL 4: Struk Pengambilan Pesanan Kiosk (Thermal 80mm / 58mm Printable) */}
       {completedReceipt && (
         <div className="fixed inset-0 z-50 bg-slate-900/75 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white rounded-3xl max-w-md w-full max-h-[92vh] flex flex-col shadow-2xl border border-slate-200 overflow-hidden">
@@ -1935,7 +2438,8 @@ export default function SelfOrderingKioskView() {
                     <div className="flex justify-between">
                       <span>Service Charge</span>
                       <span>
-                        Rp {completedReceipt.totals.service_charge_amount.toLocaleString('id-ID')}
+                        Rp{' '}
+                        {completedReceipt.totals.service_charge_amount.toLocaleString('id-ID')}
                       </span>
                     </div>
                   )}
@@ -1998,14 +2502,15 @@ export default function SelfOrderingKioskView() {
 
               <button
                 type="button"
-                onClick={() => {
-                  setCompletedReceipt(null);
-                  setShowPromoScreen(true);
-                }}
+                onClick={resetKioskSession}
                 className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-xs rounded-2xl"
               >
                 Selesai & Kembali ke Layar Awal
               </button>
+
+              <p className="text-center text-[10px] text-slate-400">
+                Layar akan otomatis kembali ke awal dalam 60 detik.
+              </p>
             </div>
           </div>
         </div>

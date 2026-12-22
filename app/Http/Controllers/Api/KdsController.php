@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Services\ReceiptService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -11,37 +12,58 @@ use Illuminate\Support\Facades\Schema;
 
 class KdsController extends Controller
 {
+    private const ACTIVE_ORDER_STATUSES = ['IN_KITCHEN', 'SERVED', 'PAID'];
+
     /**
      * Inisialisasi Layar KDS Dapur (Cabang & Daftar Station Dapur/Bar)
      */
     public function bootstrap(Request $request): JsonResponse
     {
-        $branchId = $request->query('branch_id')
-            ?? DB::table('branches')->where('is_active', true)->value('id');
+        $branchId = $this->resolveBranchId($request);
 
-        $branch = DB::table('branches')->where('id', $branchId)->first();
+        $branch = $branchId
+            ? DB::table('branches')->where('id', $branchId)->first()
+            : null;
+
         if (!$branch) {
-            return response()->json([
+            return $this->noCacheJson([
                 'success' => false,
-                'message' => 'Cabang tidak ditemukan.',
+                'message' => 'Cabang aktif tidak ditemukan.',
             ], 404);
         }
 
-        $stations = Schema::hasTable('stations')
-            ? DB::table('stations')
-            ->where('branch_id', $branch->id)
-            ->select('id', 'name', 'code')
-            ->orderBy('id')
-            ->get()
-            : collect();
+        $stations = collect();
+        if (Schema::hasTable('stations')) {
+            $hasStationBranch = Schema::hasColumn('stations', 'branch_id');
+            $hasStationCode = Schema::hasColumn('stations', 'code');
+            $hasStationActive = Schema::hasColumn('stations', 'is_active');
 
-        return response()->json([
+            $stationQuery = DB::table('stations')->orderBy('id');
+
+            if ($hasStationBranch) {
+                $stationQuery->where('branch_id', $branch->id);
+            }
+            if ($hasStationActive) {
+                $stationQuery->where('is_active', true);
+            }
+
+            $selectCols = $hasStationCode ? ['id', 'name', 'code'] : ['id', 'name'];
+            $stations = $stationQuery->select($selectCols)->get()->map(function ($st) {
+                return [
+                    'id' => (int) $st->id,
+                    'name' => (string) $st->name,
+                    'code' => isset($st->code) ? (string) $st->code : '',
+                ];
+            })->values();
+        }
+
+        return $this->noCacheJson([
             'success' => true,
             'data' => [
                 'branch' => [
-                    'id' => $branch->id,
-                    'code' => $branch->code,
-                    'name' => $branch->name,
+                    'id' => (int) $branch->id,
+                    'code' => (string) ($branch->code ?? ''),
+                    'name' => (string) $branch->name,
                 ],
                 'stations' => $stations,
                 'server_time' => now()->toIso8601String(),
@@ -54,19 +76,30 @@ class KdsController extends Controller
      */
     public function orders(Request $request): JsonResponse
     {
-        $branchId = $request->query('branch_id')
-            ?? DB::table('branches')->where('is_active', true)->value('id');
+        $branchId = $this->resolveBranchId($request);
+        if (!$branchId || !DB::table('branches')->where('id', $branchId)->exists()) {
+            return $this->noCacheJson([
+                'success' => false,
+                'message' => 'Cabang tidak ditemukan.',
+            ], 404);
+        }
 
-        $stationId = $request->query('station_id');
-        $statusFilter = $request->query('status'); // ALL, PENDING, COOKING, READY
+        $rawStationId = $request->query('station_id');
+        $stationId = (is_numeric($rawStationId) && (int) $rawStationId > 0)
+            ? (int) $rawStationId
+            : null;
 
-        // Di dalam KdsController::orders()
+        $rawStatus = strtoupper(trim((string) $request->query('status', 'ALL')));
+        $statusFilter = in_array($rawStatus, ['PENDING', 'COOKING', 'READY', 'SERVED'], true)
+            ? $rawStatus
+            : 'ALL';
+
+        // Hanya tampilkan order yang sudah dikonfirmasi ke dapur (IN_KITCHEN/SERVED) atau lunas (PAID).
+        // Order 'PENDING' (belum bayar Midtrans), 'CANCELLED', 'VOIDED' wajib dikecualikan.
         $orders = DB::table('orders')
             ->leftJoin('tables', 'orders.table_id', '=', 'tables.id')
             ->where('orders.branch_id', $branchId)
-            // HANYA tampilkan order yang sudah dikonfirmasi ke dapur (IN_KITCHEN/SERVED) atau sudah lunas (PAID).
-            // Order 'PENDING' (belum bayar Midtrans) WAJIB dikecualikan.
-            ->whereIn('orders.status', ['IN_KITCHEN', 'SERVED', 'PAID'])
+            ->whereIn('orders.status', self::ACTIVE_ORDER_STATUSES)
             ->where('orders.created_at', '>=', now()->subHours(24))
             ->select(
                 'orders.id',
@@ -81,12 +114,13 @@ class KdsController extends Controller
 
         $orderIds = $orders->pluck('id');
         if ($orderIds->isEmpty()) {
-            return response()->json([
+            return $this->noCacheJson([
                 'success' => true,
                 'data' => [
                     'tickets' => [],
                     'summary' => [
                         'total_tickets' => 0,
+                        'total_active_tickets' => 0,
                         'pending_items' => 0,
                         'cooking_items' => 0,
                         'ready_items' => 0,
@@ -109,7 +143,7 @@ class KdsController extends Controller
             $itemsQuery->leftJoin('categories', 'menu_items.category_id', '=', 'categories.id');
         }
 
-        if ($stationId) {
+        if ($stationId !== null) {
             if ($hasStationOnMenu) {
                 $itemsQuery->where('menu_items.station_id', $stationId);
             } elseif ($hasStationOnCategory) {
@@ -135,15 +169,27 @@ class KdsController extends Controller
             $selectFields[] = 'categories.station_id as station_id';
         }
 
-        $allItems = $itemsQuery->select($selectFields)->get();
+        $allItems = $itemsQuery->select($selectFields)->get()->map(function ($it) {
+            $it->id = (int) $it->id;
+            $it->order_id = (int) $it->order_id;
+            $it->qty = (int) $it->qty;
+            if (property_exists($it, 'station_id') && $it->station_id !== null) {
+                $it->station_id = (int) $it->station_id;
+            }
+            return $it;
+        });
 
-        // Hitung summary item aktif di dapur hari ini
-        $pendingCount = $allItems->where('kitchen_status', 'PENDING')->sum('qty');
-        $cookingCount = $allItems->where('kitchen_status', 'COOKING')->sum('qty');
-        $readyCount = $allItems->where('kitchen_status', 'READY')->sum('qty');
+        // Summary item & tiket aktif lintas status dapur (PENDING/COOKING/READY)
+        $pendingCount = (int) $allItems->where('kitchen_status', 'PENDING')->sum('qty');
+        $cookingCount = (int) $allItems->where('kitchen_status', 'COOKING')->sum('qty');
+        $readyCount = (int) $allItems->where('kitchen_status', 'READY')->sum('qty');
+        $totalActiveTickets = $allItems
+            ->whereIn('kitchen_status', ['PENDING', 'COOKING', 'READY'])
+            ->pluck('order_id')
+            ->unique()
+            ->count();
 
-        // Hanya tampilkan tiket yang masih memiliki item aktif di dapur (kecuali diminta SERVED)
-        $activeKitchenStatuses = ($statusFilter && $statusFilter !== 'ALL')
+        $activeKitchenStatuses = ($statusFilter !== 'ALL')
             ? [$statusFilter]
             : ['PENDING', 'COOKING', 'READY'];
 
@@ -153,7 +199,7 @@ class KdsController extends Controller
 
         $now = Carbon::now();
         $tickets = $orders->map(function ($ord) use ($itemsByOrder, $now) {
-            $items = $itemsByOrder->get($ord->id, collect());
+            $items = $itemsByOrder->get((int) $ord->id, collect());
             if ($items->isEmpty()) {
                 return null;
             }
@@ -163,12 +209,12 @@ class KdsController extends Controller
                 : (str_starts_with($ord->order_number, 'KSK-') ? 'KIOSK' : 'POS_KASIR');
 
             $createdAt = Carbon::parse($ord->created_at);
-            $elapsedMinutes = (int) $createdAt->diffInMinutes($now);
+            $elapsedMinutes = max(0, (int) $createdAt->diffInMinutes($now));
 
             return [
-                'id' => $ord->id,
-                'order_number' => $ord->order_number,
-                'queue_code' => substr($ord->order_number, -4),
+                'id' => (int) $ord->id,
+                'order_number' => (string) $ord->order_number,
+                'queue_code' => substr((string) $ord->order_number, -4),
                 'source' => $source,
                 'order_type' => $ord->order_type,
                 'table_number' => $ord->table_number,
@@ -180,15 +226,16 @@ class KdsController extends Controller
             ];
         })->filter()->values();
 
-        return response()->json([
+        return $this->noCacheJson([
             'success' => true,
             'data' => [
                 'tickets' => $tickets,
                 'summary' => [
                     'total_tickets' => $tickets->count(),
-                    'pending_items' => (int) $pendingCount,
-                    'cooking_items' => (int) $cookingCount,
-                    'ready_items' => (int) $readyCount,
+                    'total_active_tickets' => $totalActiveTickets,
+                    'pending_items' => $pendingCount,
+                    'cooking_items' => $cookingCount,
+                    'ready_items' => $readyCount,
                 ],
             ],
         ]);
@@ -203,120 +250,212 @@ class KdsController extends Controller
             'kitchen_status' => 'required|in:PENDING,COOKING,READY,SERVED',
         ]);
 
+        return DB::transaction(function () use ($validated, $orderItem) {
+            $item = DB::table('order_items')->where('id', $orderItem)->lockForUpdate()->first();
+            if (!$item) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Item pesanan tidak ditemukan.',
+                ], 404);
+            }
 
-        $item = DB::table('order_items')->where('id', $orderItem)->first();
-        if (!$item) {
+            if ($item->kitchen_status === 'VOID') {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Item sudah dibatalkan (VOID) dan tidak bisa diproses.',
+                ], 422);
+            }
+
+            $orderStatus = DB::table('orders')->where('id', $item->order_id)->value('status');
+            if (!in_array($orderStatus, self::ACTIVE_ORDER_STATUSES, true)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Pesanan belum dikonfirmasi/lunas atau sudah dibatalkan.',
+                ], 422);
+            }
+
+            DB::table('order_items')
+                ->where('id', $orderItem)
+                ->update([
+                    'kitchen_status' => $validated['kitchen_status'],
+                    'updated_at' => now(),
+                ]);
+
+            $this->syncOrderKitchenCompletion((int) $item->order_id);
+
             return response()->json([
-                'success' => false,
-                'message' => 'Item pesanan tidak ditemukan.',
-            ], 404);
-        }
-
-
-        $orderStatus = DB::table('orders')->where('id', $item->order_id)->value('status');
-        if (in_array($orderStatus, ['PENDING', 'CANCELLED'], true)) {
-            return response()->json([
-                'success' => false,
-                'message' => 'Pesanan belum dibayar (PENDING) atau sudah dibatalkan.',
-            ], 422);
-        }
-
-        DB::table('order_items')
-            ->where('id', $orderItem)
-            ->update([
-                'kitchen_status' => $validated['kitchen_status'],
-                'updated_at' => now(),
+                'success' => true,
+                'message' => "Status item diperbarui menjadi {$validated['kitchen_status']}.",
             ]);
-
-        $this->syncOrderKitchenCompletion($item->order_id);
-
-        return response()->json([
-            'success' => true,
-            'message' => "Status item diperbarui menjadi {$validated['kitchen_status']}.",
-        ]);
+        });
     }
 
     /**
-     * Bump 1 Tiket Order Sekaligus (misal semua item PENDING -> COOKING atau COOKING -> READY/SERVED)
+     * Bump 1 Tiket Order Sekaligus (Forward-only agar item yang sudah READY tidak mundur ke COOKING)
      */
     public function bumpOrder(Request $request, int $order): JsonResponse
     {
         $validated = $request->validate([
             'target_status' => 'required|in:COOKING,READY,SERVED',
-            'station_id' => 'nullable|integer',
+            'station_id' => 'nullable|integer|min:1',
         ]);
 
-        $orderRow = DB::table('orders')->where('id', $order)->first();
-        if (!$orderRow) {
+        return DB::transaction(function () use ($validated, $order) {
+            $orderRow = DB::table('orders')->where('id', $order)->lockForUpdate()->first();
+            if (!$orderRow) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Order tidak ditemukan.',
+                ], 404);
+            }
+
+            if (!in_array($orderRow->status, self::ACTIVE_ORDER_STATUSES, true)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Order belum dibayar/dikonfirmasi atau sudah dibatalkan.',
+                ], 422);
+            }
+
+            // Hanya majukan status ke depan
+            $allowedFromStatuses = match ($validated['target_status']) {
+                'COOKING' => ['PENDING'],
+                'READY' => ['PENDING', 'COOKING'],
+                'SERVED' => ['PENDING', 'COOKING', 'READY'],
+            };
+
+            $query = DB::table('order_items')
+                ->where('order_id', $order)
+                ->whereIn('kitchen_status', $allowedFromStatuses);
+
+            if (!empty($validated['station_id'])) {
+                $stationId = (int) $validated['station_id'];
+                $hasStationOnMenu = Schema::hasColumn('menu_items', 'station_id');
+                $hasStationOnCategory = Schema::hasColumn('menu_items', 'category_id')
+                    && Schema::hasTable('categories')
+                    && Schema::hasColumn('categories', 'station_id');
+
+                if ($hasStationOnMenu) {
+                    $menuIds = DB::table('menu_items')
+                        ->where('station_id', $stationId)
+                        ->pluck('id');
+                    $query->whereIn('menu_item_id', $menuIds);
+                } elseif ($hasStationOnCategory) {
+                    $menuIds = DB::table('menu_items')
+                        ->join('categories', 'menu_items.category_id', '=', 'categories.id')
+                        ->where('categories.station_id', $stationId)
+                        ->pluck('menu_items.id');
+                    $query->whereIn('menu_item_id', $menuIds);
+                }
+            }
+
+            $updatedCount = $query->update([
+                'kitchen_status' => $validated['target_status'],
+                'updated_at' => now(),
+            ]);
+
+            $this->syncOrderKitchenCompletion($order);
+
             return response()->json([
-                'success' => false,
-                'message' => 'Order tidak ditemukan.',
-            ], 404);
-        }
-
-        $query = DB::table('order_items')
-            ->where('order_id', $order)
-            ->whereNotIn('kitchen_status', ['VOID', 'SERVED']);
-
-        if (!empty($validated['station_id']) && Schema::hasColumn('menu_items', 'station_id')) {
-            $menuIds = DB::table('menu_items')
-                ->where('station_id', $validated['station_id'])
-                ->pluck('id');
-            $query->whereIn('menu_item_id', $menuIds);
-        }
-
-        $query->update([
-            'kitchen_status' => $validated['target_status'],
-            'updated_at' => now(),
-        ]);
-
-        $this->syncOrderKitchenCompletion($order);
-
-        return response()->json([
-            'success' => true,
-            'message' => "Seluruh item pada {$orderRow->order_number} diperbarui ke {$validated['target_status']}.",
-        ]);
+                'success' => true,
+                'updated_count' => $updatedCount,
+                'message' => $updatedCount > 0
+                    ? "{$updatedCount} item pada {$orderRow->order_number} diperbarui ke {$validated['target_status']}."
+                    : "Tidak ada item yang perlu diperbarui ke {$validated['target_status']}.",
+            ]);
+        });
     }
 
     /**
-     * Recall Item yang Terlanjur Selesai Kembali ke Status COOKING
+     * Recall Item yang Terlanjur READY/SERVED Kembali ke Status COOKING
      */
     public function recallItem(int $orderItem): JsonResponse
     {
-        $item = DB::table('order_items')->where('id', $orderItem)->first();
-        if (!$item) {
+        return DB::transaction(function () use ($orderItem) {
+            $item = DB::table('order_items')->where('id', $orderItem)->lockForUpdate()->first();
+            if (!$item) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Item tidak ditemukan.',
+                ], 404);
+            }
+
+            if (!in_array($item->kitchen_status, ['READY', 'SERVED'], true)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Hanya item berstatus READY atau SERVED yang dapat di-recall.',
+                ], 422);
+            }
+
+            $orderStatus = DB::table('orders')->where('id', $item->order_id)->value('status');
+            if (!in_array($orderStatus, self::ACTIVE_ORDER_STATUSES, true)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Pesanan belum dikonfirmasi/lunas atau sudah dibatalkan.',
+                ], 422);
+            }
+
+            DB::table('order_items')
+                ->where('id', $orderItem)
+                ->update([
+                    'kitchen_status' => 'COOKING',
+                    'updated_at' => now(),
+                ]);
+
+            DB::table('orders')
+                ->where('id', $item->order_id)
+                ->where('status', 'SERVED')
+                ->update([
+                    'status' => 'IN_KITCHEN',
+                    'updated_at' => now(),
+                ]);
+
             return response()->json([
-                'success' => false,
-                'message' => 'Item tidak ditemukan.',
-            ], 404);
-        }
-
-        DB::table('order_items')
-            ->where('id', $orderItem)
-            ->update([
-                'kitchen_status' => 'COOKING',
-                'updated_at' => now(),
+                'success' => true,
+                'message' => 'Item dikembalikan ke antrean COOKING.',
             ]);
-
-        DB::table('orders')
-            ->where('id', $item->order_id)
-            ->where('status', 'SERVED')
-            ->update([
-                'status'     => 'IN_KITCHEN',
-                'updated_at' => now(),
-            ]);
-
-        return response()->json([
-            'success' => true,
-            'message' => 'Item dikembalikan ke antrean COOKING.',
-        ]);
+        });
     }
 
     /**
-     * Sinkronisasi status header orders bila seluruh item dapur sudah SERVED
+     * Cetak Tiket Dapur / Checker Thermal
+     */
+    public function kitchenTicket(Request $request, int $order, ReceiptService $receiptService): JsonResponse
+    {
+        $stationId = $request->query('station_id') && is_numeric($request->query('station_id'))
+            ? (int) $request->query('station_id')
+            : null;
+        $paperWidth = (string) $request->query('paper', '80mm');
+        $isReprint = $request->boolean('reprint', false);
+
+        try {
+            $ticket = $receiptService->buildKitchenCheckerTicket($order, $stationId, $paperWidth, $isReprint);
+
+            return $this->noCacheJson([
+                'success' => true,
+                'data' => $ticket,
+            ]);
+        } catch (\RuntimeException $e) {
+            return response()->json([
+                'success' => false,
+                'message' => $e->getMessage(),
+            ], 422);
+        }
+    }
+
+    /**
+     * Sinkronisasi status header orders bila seluruh item aktif dapur sudah SERVED
      */
     private function syncOrderKitchenCompletion(int $orderId): void
     {
+        $totalActiveItems = DB::table('order_items')
+            ->where('order_id', $orderId)
+            ->where('kitchen_status', '!=', 'VOID')
+            ->count();
+
+        if ($totalActiveItems === 0) {
+            return;
+        }
+
         $remainingUnserved = DB::table('order_items')
             ->where('order_id', $orderId)
             ->whereNotIn('kitchen_status', ['SERVED', 'VOID'])
@@ -325,7 +464,7 @@ class KdsController extends Controller
         if ($remainingUnserved === 0) {
             DB::table('orders')
                 ->where('id', $orderId)
-                ->whereNotIn('status', ['PAID', 'CANCELLED'])
+                ->where('status', 'IN_KITCHEN')
                 ->update([
                     'status' => 'SERVED',
                     'updated_at' => now(),
@@ -333,24 +472,27 @@ class KdsController extends Controller
         }
     }
 
-    public function kitchenTicket(Request $request, int $order, \App\Services\ReceiptService $receiptService): JsonResponse
-{
-    $stationId = $request->query('station_id') ? (int) $request->query('station_id') : null;
-    $paperWidth = (string) $request->query('paper', '80mm');
-    $isReprint = $request->boolean('reprint', false);
+    private function resolveBranchId(Request $request): ?int
+    {
+        $raw = $request->query('branch_id');
+        if (is_numeric($raw) && (int) $raw > 0) {
+            return (int) $raw;
+        }
 
-    try {
-        $ticket = $receiptService->buildKitchenCheckerTicket($order, $stationId, $paperWidth, $isReprint);
+        $query = DB::table('branches');
+        if (Schema::hasColumn('branches', 'is_active')) {
+            $query->where('is_active', true);
+        }
 
-        return response()->json([
-            'success' => true,
-            'data'    => $ticket,
-        ]);
-    } catch (\RuntimeException $e) {
-        return response()->json([
-            'success' => false,
-            'message' => $e->getMessage(),
-        ], 422);
+        $id = $query->value('id');
+        return $id !== null ? (int) $id : null;
     }
-}
+
+    private function noCacheJson(array $payload, int $status = 200): JsonResponse
+    {
+        return response()
+            ->json($payload, $status)
+            ->header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
+            ->header('Pragma', 'no-cache');
+    }
 }

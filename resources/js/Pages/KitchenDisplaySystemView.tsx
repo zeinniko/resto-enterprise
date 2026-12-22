@@ -63,12 +63,19 @@ interface KdsTicket {
 
 interface KdsSummary {
   total_tickets: number;
+  total_active_tickets?: number;
   pending_items: number;
   cooking_items: number;
   ready_items: number;
 }
 
 export default function KitchenDisplaySystemView() {
+  const urlBranchId = useMemo(() => {
+    if (typeof window === 'undefined') return undefined;
+    const raw = new URLSearchParams(window.location.search).get('branch_id');
+    return raw && /^\d+$/.test(raw) ? Number(raw) : undefined;
+  }, []);
+
   const [branch, setBranch] = useState<BranchInfo | null>(null);
   const [stations, setStations] = useState<StationItem[]>([]);
   const [selectedStationId, setSelectedStationId] = useState<number | 'ALL'>('ALL');
@@ -77,6 +84,7 @@ export default function KitchenDisplaySystemView() {
   const [tickets, setTickets] = useState<KdsTicket[]>([]);
   const [summary, setSummary] = useState<KdsSummary>({
     total_tickets: 0,
+    total_active_tickets: 0,
     pending_items: 0,
     cooking_items: 0,
     ready_items: 0,
@@ -92,14 +100,37 @@ export default function KitchenDisplaySystemView() {
 
   const knownOrderIdsRef = useRef<Set<number>>(new Set());
   const isFirstFetchRef = useRef<boolean>(true);
+  const soundEnabledRef = useRef<boolean>(soundEnabled);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const fetchSeqRef = useRef<number>(0);
 
-  // Bunyikan nada notifikasi saat ada order baru masuk ke KDS
+  useEffect(() => {
+    soundEnabledRef.current = soundEnabled;
+  }, [soundEnabled]);
+
+  useEffect(() => {
+    return () => {
+      if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
+        audioCtxRef.current.close().catch(() => {});
+      }
+    };
+  }, []);
+
+  // Bunyikan nada notifikasi saat ada order baru masuk ke KDS (reuse 1 AudioContext)
   const playNewOrderChime = useCallback(() => {
-    if (!soundEnabled) return;
+    if (!soundEnabledRef.current) return;
     try {
       const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
       if (!AudioCtx) return;
-      const ctx = new AudioCtx();
+
+      if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
+        audioCtxRef.current = new AudioCtx();
+      }
+      const ctx = audioCtxRef.current;
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'triangle';
@@ -114,29 +145,65 @@ export default function KitchenDisplaySystemView() {
     } catch {
       // Abaikan jika browser memblokir autoplay sebelum interaksi user
     }
-  }, [soundEnabled]);
+  }, []);
 
   // Bootstrap Cabang & Stations
-  useEffect(() => {
-    const initKds = async () => {
-      try {
-        const res = await axios.get('/api/kds/bootstrap');
-        const data = res.data?.data;
-        if (data) {
-          setBranch(data.branch);
-          setStations(data.stations || []);
-        }
-      } catch (err: any) {
-        setErrorMsg(err?.response?.data?.message || 'Gagal memuat konfigurasi KDS.');
+  const initKds = useCallback(async () => {
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      const res = await axios.get('/api/kds/bootstrap', {
+        params: urlBranchId ? { branch_id: urlBranchId } : undefined,
+        timeout: 10000,
+      });
+      const data = res.data?.data;
+      if (!data?.branch?.id) {
+        setBranch(null);
+        setErrorMsg(
+          res.data?.message || 'Konfigurasi cabang KDS tidak ditemukan dari server.'
+        );
+        setLoading(false);
+        return;
       }
-    };
+
+      const loadedStations: StationItem[] = (data.stations || []).map((st: any) => ({
+        id: Number(st.id),
+        name: String(st.name),
+        code: String(st.code ?? ''),
+      }));
+
+      setBranch({
+        id: Number(data.branch.id),
+        code: String(data.branch.code ?? ''),
+        name: String(data.branch.name),
+      });
+      setStations(loadedStations);
+    } catch (err: any) {
+      const status = err?.response?.status;
+      const serverMsg = err?.response?.data?.message;
+      const fallback =
+        err?.code === 'ECONNABORTED'
+          ? 'Koneksi ke server KDS timeout (lebih dari 10 detik).'
+          : status
+            ? `Gagal memuat konfigurasi KDS (HTTP ${status}).`
+            : 'Gagal memuat konfigurasi KDS. Periksa koneksi jaringan/server.';
+
+      setBranch(null);
+      setErrorMsg(serverMsg ? `${serverMsg}${status ? ` (HTTP ${status})` : ''}` : fallback);
+      setLoading(false);
+    }
+  }, [urlBranchId]);
+
+  useEffect(() => {
     initKds();
-  }, []);
+  }, [initKds]);
 
   // Fetch Tiket Antrean Dapur
   const fetchKdsOrders = useCallback(
     async (silent = false) => {
       if (!branch?.id) return;
+      const seq = ++fetchSeqRef.current;
+
       if (!silent) setLoading(true);
       else setSyncing(true);
 
@@ -151,11 +218,17 @@ export default function KitchenDisplaySystemView() {
           params.status = statusFilter;
         }
 
-        const res = await axios.get('/api/kds/orders', { params });
+        const res = await axios.get('/api/kds/orders', {
+          params,
+          timeout: 10000,
+        });
+
+        // Abaikan response usang bila sudah ada request lebih baru
+        if (seq !== fetchSeqRef.current) return;
+
         const data = res.data?.data;
         const incomingTickets: KdsTicket[] = data?.tickets || [];
 
-        // Deteksi order baru untuk bunyikan chime
         if (!isFirstFetchRef.current) {
           const hasBrandNew = incomingTickets.some(
             (t) => !knownOrderIdsRef.current.has(t.id)
@@ -181,27 +254,65 @@ export default function KitchenDisplaySystemView() {
           })
         );
       } catch (err: any) {
-        setErrorMsg(err?.response?.data?.message || 'Gagal menyinkronkan antrean dapur.');
+        if (seq !== fetchSeqRef.current) return;
+        const status = err?.response?.status;
+        const serverMsg = err?.response?.data?.message;
+        const fallback =
+          err?.code === 'ECONNABORTED'
+            ? 'Sinkronisasi antrean dapur timeout (lebih dari 10 detik).'
+            : status
+              ? `Gagal menyinkronkan antrean dapur (HTTP ${status}).`
+              : 'Gagal menyinkronkan antrean dapur. Periksa koneksi server.';
+
+        setErrorMsg(serverMsg ? `${serverMsg}${status ? ` (HTTP ${status})` : ''}` : fallback);
       } finally {
-        setLoading(false);
-        setSyncing(false);
+        if (seq === fetchSeqRef.current) {
+          setLoading(false);
+          setSyncing(false);
+        }
       }
     },
     [branch?.id, selectedStationId, statusFilter, playNewOrderChime]
   );
 
-  // Trigger fetch awal & polling otomatis setiap 3 detik
+  // Trigger fetch awal & polling otomatis rekursif setiap 3 detik tanpa overlap
   useEffect(() => {
     if (!branch?.id) return;
-    fetchKdsOrders(false);
-    const timer = setInterval(() => {
-      fetchKdsOrders(true);
-    }, 3000);
-    return () => clearInterval(timer);
-  }, [branch?.id, fetchKdsOrders]);
+
+    // Reset baseline notifikasi saat pindah cabang/station/filter agar tidak chime palsu
+    isFirstFetchRef.current = true;
+    knownOrderIdsRef.current = new Set();
+
+    let cancelled = false;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+
+    const runLoop = async (silent: boolean) => {
+      await fetchKdsOrders(silent);
+      if (!cancelled) {
+        timeoutId = setTimeout(() => runLoop(true), 3000);
+      }
+    };
+
+    runLoop(false);
+
+    return () => {
+      cancelled = true;
+      if (timeoutId) clearTimeout(timeoutId);
+    };
+  }, [branch?.id, selectedStationId, statusFilter, fetchKdsOrders]);
+
+  const handleRetry = () => {
+    if (!branch?.id) {
+      initKds();
+    } else {
+      fetchKdsOrders(false);
+    }
+  };
 
   // Transisi status 1 item: PENDING -> COOKING -> READY -> SERVED
-  const handleAdvanceItem = async (item: KdsOrderItem) => {
+  const handleAdvanceItem = async (ticketId: number, item: KdsOrderItem) => {
+    if (busyOrderId === ticketId || busyItemId === item.id) return;
+
     const nextMap: Record<string, 'COOKING' | 'READY' | 'SERVED'> = {
       PENDING: 'COOKING',
       COOKING: 'READY',
@@ -212,9 +323,11 @@ export default function KitchenDisplaySystemView() {
 
     setBusyItemId(item.id);
     try {
-      await axios.patch(`/api/kds/order-items/${item.id}/status`, {
-        kitchen_status: nextStatus,
-      });
+      await axios.patch(
+        `/api/kds/order-items/${item.id}/status`,
+        { kitchen_status: nextStatus },
+        { timeout: 10000 }
+      );
       await fetchKdsOrders(true);
     } catch (err: any) {
       alert(err?.response?.data?.message || 'Gagal memperbarui status item.');
@@ -224,11 +337,19 @@ export default function KitchenDisplaySystemView() {
   };
 
   // Kembalikan item yang terlanjur READY kembali ke COOKING
-  const handleRecallItem = async (e: React.MouseEvent, itemId: number) => {
+  const handleRecallItem = async (
+    e: React.MouseEvent,
+    ticketId: number,
+    itemId: number
+  ) => {
     e.stopPropagation();
+    if (busyOrderId === ticketId || busyItemId === itemId) return;
+
     setBusyItemId(itemId);
     try {
-      await axios.post(`/api/kds/order-items/${itemId}/recall`);
+      await axios.post(`/api/kds/order-items/${itemId}/recall`, undefined, {
+        timeout: 10000,
+      });
       await fetchKdsOrders(true);
     } catch (err: any) {
       alert(err?.response?.data?.message || 'Gagal melakukan recall item.');
@@ -242,12 +363,18 @@ export default function KitchenDisplaySystemView() {
     orderId: number,
     targetStatus: 'COOKING' | 'READY' | 'SERVED'
   ) => {
+    if (busyOrderId === orderId) return;
+
     setBusyOrderId(orderId);
     try {
-      await axios.post(`/api/kds/orders/${orderId}/bump`, {
-        target_status: targetStatus,
-        station_id: selectedStationId === 'ALL' ? null : selectedStationId,
-      });
+      await axios.post(
+        `/api/kds/orders/${orderId}/bump`,
+        {
+          target_status: targetStatus,
+          station_id: selectedStationId === 'ALL' ? null : selectedStationId,
+        },
+        { timeout: 10000 }
+      );
       await fetchKdsOrders(true);
     } catch (err: any) {
       alert(err?.response?.data?.message || 'Gagal memperbarui status tiket.');
@@ -260,6 +387,8 @@ export default function KitchenDisplaySystemView() {
     () => tickets.filter((t) => t.elapsed_minutes >= 15).length,
     [tickets]
   );
+
+  const allTabCount = summary.total_active_tickets ?? summary.total_tickets;
 
   const getSourceBadge = (source: KdsTicket['source']) => {
     switch (source) {
@@ -344,7 +473,7 @@ export default function KitchenDisplaySystemView() {
               <p className="text-xs text-slate-500">
                 Outlet:{' '}
                 <span className="text-indigo-600 font-bold">
-                  {branch ? branch.name : 'Memuat cabang...'}
+                  {branch ? branch.name : errorMsg ? 'Tidak terhubung' : 'Memuat cabang...'}
                 </span>{' '}
                 • Tersinkronisasi dengan Kasir, QR Meja, Kiosk & Monitor Antrean
               </p>
@@ -381,11 +510,14 @@ export default function KitchenDisplaySystemView() {
 
             <button
               type="button"
-              onClick={() => fetchKdsOrders(false)}
+              onClick={handleRetry}
               className="p-2 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded-xl text-slate-700"
               title="Refresh Manual"
             >
-              <RefreshCw size={16} className={syncing ? 'animate-spin text-indigo-600' : ''} />
+              <RefreshCw
+                size={16}
+                className={loading || syncing ? 'animate-spin text-indigo-600' : ''}
+              />
             </button>
           </div>
         </div>
@@ -425,7 +557,7 @@ export default function KitchenDisplaySystemView() {
           <div className="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl">
             {(
               [
-                { key: 'ALL', label: `Semua Tiket (${summary.total_tickets})` },
+                { key: 'ALL', label: `Semua Tiket (${allTabCount})` },
                 { key: 'PENDING', label: 'Baru Masuk' },
                 { key: 'COOKING', label: 'Sedang Dimasak' },
                 { key: 'READY', label: 'Siap Panggil' },
@@ -460,8 +592,8 @@ export default function KitchenDisplaySystemView() {
           <p className="text-sm font-bold">{errorMsg}</p>
           <button
             type="button"
-            onClick={() => fetchKdsOrders(false)}
-            className="px-4 py-2 bg-rose-600 text-white rounded-xl text-xs font-bold"
+            onClick={handleRetry}
+            className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold"
           >
             Coba Hubungkan Ulang
           </button>
@@ -472,10 +604,14 @@ export default function KitchenDisplaySystemView() {
             <CheckCircle2 size={34} />
           </div>
           <h2 className="text-lg font-extrabold text-slate-900">
-            Semua Pesanan Dapur Selesai!
+            {statusFilter !== 'ALL' || selectedStationId !== 'ALL'
+              ? 'Tidak Ada Tiket pada Filter Ini'
+              : 'Semua Pesanan Dapur Selesai!'}
           </h2>
           <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
-            Belum ada pesanan baru dari Kasir POS, QR Meja, maupun Kiosk. Layar ini otomatis memantau pesanan masuk setiap 3 detik.
+            {statusFilter !== 'ALL' || selectedStationId !== 'ALL'
+              ? 'Coba pilih tab "Semua Tiket" atau "Semua Station" untuk melihat antrean lain.'
+              : 'Belum ada pesanan baru dari Kasir POS, QR Meja, maupun Kiosk. Layar ini otomatis memantau pesanan masuk setiap 3 detik.'}
           </p>
         </div>
       ) : (
@@ -485,12 +621,15 @@ export default function KitchenDisplaySystemView() {
               ticket.elapsed_minutes >= 15
                 ? 'URGENT'
                 : ticket.elapsed_minutes >= 8
-                ? 'WARNING'
-                : 'NORMAL';
+                  ? 'WARNING'
+                  : 'NORMAL';
 
+            const isOrderBusy = busyOrderId === ticket.id;
             const hasPending = ticket.items.some((i) => i.kitchen_status === 'PENDING');
             const hasCooking = ticket.items.some((i) => i.kitchen_status === 'COOKING');
-            const allReady = ticket.items.every((i) => i.kitchen_status === 'READY');
+            const allReady =
+              ticket.items.length > 0 &&
+              ticket.items.every((i) => i.kitchen_status === 'READY');
 
             return (
               <div
@@ -499,8 +638,8 @@ export default function KitchenDisplaySystemView() {
                   severity === 'URGENT'
                     ? 'border-rose-300 ring-2 ring-rose-100'
                     : severity === 'WARNING'
-                    ? 'border-amber-300 ring-2 ring-amber-100'
-                    : 'border-slate-200'
+                      ? 'border-amber-300 ring-2 ring-amber-100'
+                      : 'border-slate-200'
                 }`}
               >
                 {/* Header Kartu Tiket */}
@@ -509,8 +648,8 @@ export default function KitchenDisplaySystemView() {
                     severity === 'URGENT'
                       ? 'bg-rose-600 text-white'
                       : severity === 'WARNING'
-                      ? 'bg-amber-500 text-white'
-                      : 'bg-slate-800 text-white'
+                        ? 'bg-amber-500 text-white'
+                        : 'bg-slate-800 text-white'
                   }`}
                 >
                   <div>
@@ -528,9 +667,7 @@ export default function KitchenDisplaySystemView() {
                         <>
                           <Utensils size={13} />
                           <span>
-                            {ticket.table_number
-                              ? `MEJA ${ticket.table_number}`
-                              : 'DINE-IN'}
+                            {ticket.table_number ? `MEJA ${ticket.table_number}` : 'DINE-IN'}
                           </span>
                         </>
                       ) : (
@@ -550,19 +687,23 @@ export default function KitchenDisplaySystemView() {
                 {/* Daftar Item Pesanan (Klik item untuk majukan status masak) */}
                 <div className="p-3.5 flex-1 space-y-2.5 bg-slate-50/50">
                   {ticket.items.map((item) => {
-                    const isItemBusy = busyItemId === item.id;
+                    const isItemBusy = busyItemId === item.id || isOrderBusy;
                     const isReady = item.kitchen_status === 'READY';
 
                     return (
                       <div
                         key={item.id}
-                        onClick={() => !isItemBusy && handleAdvanceItem(item)}
-                        className={`p-3 rounded-xl border cursor-pointer transition-all active:scale-[0.99] ${
+                        onClick={() => !isItemBusy && handleAdvanceItem(ticket.id, item)}
+                        className={`p-3 rounded-xl border transition-all ${
+                          isItemBusy
+                            ? 'opacity-70 cursor-wait'
+                            : 'cursor-pointer active:scale-[0.99]'
+                        } ${
                           isReady
                             ? 'bg-emerald-50/70 border-emerald-200'
                             : item.kitchen_status === 'COOKING'
-                            ? 'bg-orange-50/60 border-orange-200 shadow-sm'
-                            : 'bg-white border-slate-200 hover:border-indigo-500 shadow-sm'
+                              ? 'bg-orange-50/60 border-orange-200 shadow-sm'
+                              : 'bg-white border-slate-200 hover:border-indigo-500 shadow-sm'
                         }`}
                       >
                         <div className="flex items-start justify-between gap-2">
@@ -596,8 +737,9 @@ export default function KitchenDisplaySystemView() {
                           {isReady && (
                             <button
                               type="button"
-                              onClick={(e) => handleRecallItem(e, item.id)}
-                              className="inline-flex items-center gap-1 text-amber-700 hover:text-amber-900 font-bold"
+                              disabled={isItemBusy}
+                              onClick={(e) => handleRecallItem(e, ticket.id, item.id)}
+                              className="inline-flex items-center gap-1 text-amber-700 hover:text-amber-900 disabled:opacity-50 font-bold"
                             >
                               <RotateCcw size={11} /> Recall
                             </button>
@@ -613,33 +755,48 @@ export default function KitchenDisplaySystemView() {
                   {hasPending && (
                     <button
                       type="button"
-                      disabled={busyOrderId === ticket.id}
+                      disabled={isOrderBusy}
                       onClick={() => handleBumpOrder(ticket.id, 'COOKING')}
                       className="w-full py-2.5 bg-amber-500 hover:bg-amber-600 disabled:opacity-50 font-extrabold text-white text-xs rounded-xl shadow-sm transition-all flex items-center justify-center gap-1.5"
                     >
-                      <Play size={14} /> MULAI MASAK SEMUA
+                      {isOrderBusy ? (
+                        <Loader2 size={14} className="animate-spin" />
+                      ) : (
+                        <Play size={14} />
+                      )}
+                      MULAI MASAK SEMUA
                     </button>
                   )}
 
                   {(hasPending || hasCooking) && (
                     <button
                       type="button"
-                      disabled={busyOrderId === ticket.id}
+                      disabled={isOrderBusy}
                       onClick={() => handleBumpOrder(ticket.id, 'READY')}
                       className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 font-extrabold text-white text-xs rounded-xl shadow-sm transition-all flex items-center justify-center gap-1.5"
                     >
-                      <BellRing size={14} /> SIAP PANGGIL (QUEUE TV)
+                      {isOrderBusy ? (
+                        <Loader2 size={14} className="animate-spin" />
+                      ) : (
+                        <BellRing size={14} />
+                      )}
+                      SIAP PANGGIL (QUEUE TV)
                     </button>
                   )}
 
                   {allReady && (
                     <button
                       type="button"
-                      disabled={busyOrderId === ticket.id}
+                      disabled={isOrderBusy}
                       onClick={() => handleBumpOrder(ticket.id, 'SERVED')}
                       className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 font-extrabold text-white text-xs rounded-xl shadow-sm transition-all flex items-center justify-center gap-1.5"
                     >
-                      <CheckCircle2 size={15} /> SELESAI DISAJIKAN (BUMP)
+                      {isOrderBusy ? (
+                        <Loader2 size={15} className="animate-spin" />
+                      ) : (
+                        <CheckCircle2 size={15} />
+                      )}
+                      SELESAI DISAJIKAN (BUMP)
                     </button>
                   )}
                 </div>

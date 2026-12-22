@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Head, Link, usePage } from '@inertiajs/react';
 import axios from 'axios';
 import {
@@ -10,7 +10,6 @@ import {
   Trash2,
   Plus,
   Minus,
-  ArrowLeft,
   Utensils,
   ShoppingBag,
   Truck,
@@ -144,6 +143,13 @@ interface ActiveOrder {
 const formatRupiah = (val: number | string) =>
   `Rp ${Math.round(Number(val || 0)).toLocaleString('id-ID')}`;
 
+const formatSyncTime = (iso: string | null) => {
+  if (!iso) return 'Menunggu sinkronisasi';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return 'Sinkronisasi aktif';
+  return `Terakhir sinkron: ${date.toLocaleTimeString('id-ID')}`;
+};
+
 const generateIdempotencyKey = () =>
   typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
     ? crypto.randomUUID()
@@ -191,6 +197,7 @@ export default function POSCashierView() {
   const [menus, setMenus] = useState<MenuItem[]>([]);
   const [packages, setPackages] = useState<MenuPackage[]>([]);
   const [activeOrders, setActiveOrders] = useState<ActiveOrder[]>([]);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
 
   // Filter & Catalog States
   const [activeTab, setActiveTab] = useState<'ALL' | 'MENUS' | 'PACKAGES'>('ALL');
@@ -226,56 +233,352 @@ export default function POSCashierView() {
   const [loadingPrint, setLoadingPrint] = useState(false);
   const [toastMessage, setToastMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
+  // Refs untuk polling real-time & cegah race condition / stale closure
+  const toastTimerRef = useRef<number | null>(null);
+  const catalogVersionRef = useRef<string | null>(null);
+  const isSyncingCatalogRef = useRef(false);
+  const isRefreshingOpsRef = useRef(false);
+  const loadSeqRef = useRef(0);
+  const pollTickRef = useRef(0);
+  const cartRef = useRef<CartItem[]>([]);
+  const selectedTableRef = useRef<TableItem | null>(null);
+  const editingOrderRef = useRef<ActiveOrder | null>(null);
+  const isTableModalOpenRef = useRef(false);
+  const isOpenBillsModalOpenRef = useRef(false);
+  const handledMidtransReturnRef = useRef(false);
+
+  useEffect(() => {
+    cartRef.current = cart;
+  }, [cart]);
+
+  useEffect(() => {
+    selectedTableRef.current = selectedTable;
+  }, [selectedTable]);
+
+  useEffect(() => {
+    editingOrderRef.current = editingOrder;
+  }, [editingOrder]);
+
+  useEffect(() => {
+    isTableModalOpenRef.current = isTableModalOpen;
+  }, [isTableModalOpen]);
+
+  useEffect(() => {
+    isOpenBillsModalOpenRef.current = isOpenBillsModalOpen;
+  }, [isOpenBillsModalOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
   const showToast = useCallback((type: 'success' | 'error', text: string) => {
     setToastMessage({ type, text });
-    setTimeout(() => setToastMessage(null), 4000);
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToastMessage(null);
+      toastTimerRef.current = null;
+    }, 4000);
   }, []);
 
   // =========================================================================
-  // FETCH DATA DARI API POS
+  // FETCH & AUTO-SYNC DATA DARI API POS (STOK, MEJA, OPEN BILLS)
   // =========================================================================
-  const loadPosData = useCallback(async () => {
-    try {
-      setLoading(true);
-      const branchParam = authUser?.branch_id ? { branch_id: authUser.branch_id } : {};
+  const refreshTablesAndOrders = useCallback(
+    async (branchId: number) => {
+      if (!branchId || isRefreshingOpsRef.current) return;
+      const seq = loadSeqRef.current;
+      isRefreshingOpsRef.current = true;
 
-      const [bootRes, catalogRes] = await Promise.all([
-        axios.get('/api/pos/bootstrap', { params: branchParam }),
-        axios.get('/api/pos/menu-catalog', { params: branchParam }),
-      ]);
+      try {
+        const [tablesRes, ordersRes] = await Promise.all([
+          axios.get('/api/pos/tables', { params: { branch_id: branchId } }),
+          axios.get('/api/pos/orders', { params: { branch_id: branchId, active_only: 1 } }),
+        ]);
 
-      const bootData = bootRes.data?.data;
-      const catData = catalogRes.data?.data;
+        if (seq !== loadSeqRef.current) return;
 
-      setBranch(bootData.branch);
-      setOpenShift(bootData.open_shift);
-      setFloors(bootData.floors || []);
-      setSalesModes(bootData.sales_modes || []);
-      setDiscounts(bootData.discounts || []);
-      setMembershipTypes(bootData.membership_types || []);
-      setMenus(catData.menus || []);
-      setPackages(catData.packages || []);
+        const nextFloors: FloorItem[] = tablesRes.data?.data || [];
+        const nextOrders: ActiveOrder[] = ordersRes.data?.data?.data || [];
 
-      if (!bootData.open_shift) {
-        setIsShiftModalOpen(true);
+        setFloors(nextFloors);
+        setActiveOrders(nextOrders);
+
+        // Bila meja yang dipilih untuk order baru tiba-tiba ditempati oleh Kiosk / QR Table
+        const currentSelected = selectedTableRef.current;
+        if (currentSelected && !editingOrderRef.current) {
+          const latestTable = nextFloors
+            .flatMap((f) => f.tables)
+            .find((t) => t.id === currentSelected.id);
+
+          if (latestTable && latestTable.status !== 'AVAILABLE') {
+            setSelectedTable(null);
+            showToast(
+              'error',
+              `Meja ${latestTable.number} berubah menjadi ${latestTable.status}. Silakan pilih meja lain.`
+            );
+          }
+        }
+      } catch {
+        // Abaikan error jaringan sesaat saat sinkronisasi latar belakang
+      } finally {
+        isRefreshingOpsRef.current = false;
       }
+    },
+    [showToast]
+  );
 
-      if (bootData.branch?.id) {
-        const ordersRes = await axios.get('/api/pos/orders', {
-          params: { branch_id: bootData.branch.id, active_only: 1 },
-        });
-        setActiveOrders(ordersRes.data?.data?.data || []);
+  const syncCatalog = useCallback(
+    async (branchId: number, force = false) => {
+      if (!branchId || isSyncingCatalogRef.current) return;
+      const seq = loadSeqRef.current;
+      isSyncingCatalogRef.current = true;
+
+      try {
+        const params: Record<string, string | number> = { branch_id: branchId };
+        if (!force && catalogVersionRef.current) {
+          params.known_version = catalogVersionRef.current;
+        }
+
+        const res = await axios.get('/api/pos/menu-catalog', { params });
+        if (seq !== loadSeqRef.current) return;
+
+        const payload = res.data;
+        if (!payload?.success) return;
+
+        const nextVersion = payload.version || payload.data?.version || null;
+        if (nextVersion) {
+          catalogVersionRef.current = nextVersion;
+        }
+
+        if (!payload.unchanged && payload.data) {
+          const nextMenus: MenuItem[] = payload.data.menus || [];
+          const nextPackages: MenuPackage[] = payload.data.packages || [];
+
+          setMenus(nextMenus);
+          setPackages(nextPackages);
+          setLastSyncedAt(payload.data.synced_at || new Date().toISOString());
+
+          // Cek apakah item di keranjang terkena dampak pengurangan stok dari channel lain
+          const currentCart = cartRef.current;
+          if (!force && currentCart.length > 0) {
+            const requiredByMenuId = new Map<number, { qty: number; label: string }>();
+            const affectedNames: string[] = [];
+
+            for (const line of currentCart) {
+              const pkg = nextPackages.find((p) => p.menu_item_id === line.menu_item_id);
+              if (pkg) {
+                if (
+                  pkg.is_in_stock === false ||
+                  (pkg.available_portions !== null &&
+                    pkg.available_portions !== undefined &&
+                    Number(pkg.available_portions) < line.qty)
+                ) {
+                  affectedNames.push(pkg.name);
+                }
+                if (pkg.items?.length) {
+                  for (const comp of pkg.items) {
+                    const prev = requiredByMenuId.get(comp.menu_item_id);
+                    requiredByMenuId.set(comp.menu_item_id, {
+                      qty: (prev?.qty || 0) + line.qty * Number(comp.qty || 1),
+                      label: prev?.label || comp.name,
+                    });
+                  }
+                  continue;
+                }
+              }
+
+              const prev = requiredByMenuId.get(line.menu_item_id);
+              requiredByMenuId.set(line.menu_item_id, {
+                qty: (prev?.qty || 0) + line.qty,
+                label: prev?.label || line.name,
+              });
+            }
+
+            requiredByMenuId.forEach(({ qty, label }, menuId) => {
+              const menu = nextMenus.find((m) => m.id === menuId);
+              if (
+                menu &&
+                (menu.is_in_stock === false ||
+                  (menu.available_portions !== null &&
+                    menu.available_portions !== undefined &&
+                    Number(menu.available_portions) < qty))
+              ) {
+                affectedNames.push(menu.name || label);
+              }
+            });
+
+            if (affectedNames.length > 0) {
+              const summary = Array.from(new Set(affectedNames)).slice(0, 2).join(', ');
+              showToast(
+                'error',
+                `Stok berubah dari order lain (QR Table/Kiosk/POS): periksa qty "${summary}".`
+              );
+            }
+          }
+
+          // Saat perubahan datang dari polling, ikut segarkan status meja & Open Bills
+          if (!force) {
+            refreshTablesAndOrders(branchId);
+          }
+        }
+      } catch {
+        // Abaikan error jaringan sesaat saat polling agar tidak membanjiri toast kasir
+      } finally {
+        isSyncingCatalogRef.current = false;
       }
-    } catch (err: any) {
-      showToast('error', err?.response?.data?.message || 'Gagal memuat data POS dari server.');
-    } finally {
-      setLoading(false);
-    }
-  }, [authUser?.branch_id, showToast]);
+    },
+    [refreshTablesAndOrders, showToast]
+  );
+
+  const loadPosData = useCallback(
+    async (silent = false) => {
+      const seq = ++loadSeqRef.current;
+
+      try {
+        if (!silent) {
+          setLoading(true);
+        }
+        const branchParam = authUser?.branch_id ? { branch_id: authUser.branch_id } : {};
+
+        const [bootRes, catalogRes] = await Promise.all([
+          axios.get('/api/pos/bootstrap', { params: branchParam }),
+          axios.get('/api/pos/menu-catalog', { params: branchParam }),
+        ]);
+
+        if (seq !== loadSeqRef.current) return;
+
+        const bootData = bootRes.data?.data;
+        const catPayload = catalogRes.data;
+        const catData = catPayload?.data;
+
+        setBranch(bootData.branch);
+        setOpenShift(bootData.open_shift);
+        setFloors(bootData.floors || []);
+        setSalesModes(bootData.sales_modes || []);
+        setDiscounts(bootData.discounts || []);
+        setMembershipTypes(bootData.membership_types || []);
+        setMenus(catData?.menus || []);
+        setPackages(catData?.packages || []);
+
+        catalogVersionRef.current =
+          catPayload?.version || catData?.version || bootData?.catalog_version || null;
+        setLastSyncedAt(catData?.synced_at || new Date().toISOString());
+
+        if (!bootData.open_shift) {
+          setIsShiftModalOpen(true);
+        }
+
+        if (bootData.branch?.id) {
+          const ordersRes = await axios.get('/api/pos/orders', {
+            params: { branch_id: bootData.branch.id, active_only: 1 },
+          });
+          if (seq === loadSeqRef.current) {
+            setActiveOrders(ordersRes.data?.data?.data || []);
+          }
+        }
+      } catch (err: any) {
+        showToast('error', err?.response?.data?.message || 'Gagal memuat data POS dari server.');
+      } finally {
+        if (!silent && seq === loadSeqRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [authUser?.branch_id, showToast]
+  );
 
   useEffect(() => {
-    loadPosData();
+    loadPosData(false);
   }, [loadPosData]);
+
+  // Polling stok & perubahan order lintas channel (QR Table / Kiosk / POS lain)
+  useEffect(() => {
+    const activeBranchId = branch?.id;
+    if (!activeBranchId) return;
+
+    pollTickRef.current = 0;
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+
+      pollTickRef.current += 1;
+      syncCatalog(activeBranchId, false);
+
+      // Segarkan meja & Open Bills tiap 4 detik jika modalnya sedang dibuka, atau tiap 12 detik di latar belakang
+      if (
+        isTableModalOpenRef.current ||
+        isOpenBillsModalOpenRef.current ||
+        pollTickRef.current % 3 === 0
+      ) {
+        refreshTablesAndOrders(activeBranchId);
+      }
+    }, 4000);
+
+    const handleResume = () => {
+      if (document.visibilityState === 'visible') {
+        syncCatalog(activeBranchId, false);
+        refreshTablesAndOrders(activeBranchId);
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleResume);
+    window.addEventListener('focus', handleResume);
+
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleResume);
+      window.removeEventListener('focus', handleResume);
+    };
+  }, [branch?.id, syncCatalog, refreshTablesAndOrders]);
+
+  // Tangkap parameter redirect balik terpusat dari Midtrans (/payments/midtrans/return)
+  useEffect(() => {
+    if (handledMidtransReturnRef.current || typeof window === 'undefined') return;
+
+    const params = new URLSearchParams(window.location.search);
+    const returnedOrderId = params.get('order_id');
+    const paymentStatus = (params.get('payment_status') || '').toUpperCase();
+
+    if (!returnedOrderId) return;
+    handledMidtransReturnRef.current = true;
+
+    const cleanParams = new URLSearchParams(window.location.search);
+    ['order_id', 'status_code', 'transaction_status', 'payment_status'].forEach((k) =>
+      cleanParams.delete(k)
+    );
+    const cleanQuery = cleanParams.toString();
+    window.history.replaceState(
+      {},
+      '',
+      window.location.pathname + (cleanQuery ? `?${cleanQuery}` : '')
+    );
+
+    if (paymentStatus === 'PAID') {
+      showToast('success', `Pembayaran Midtrans ${returnedOrderId} terkonfirmasi.`);
+      loadPosData(true);
+    } else {
+      axios
+        .post(`/api/payments/midtrans/${encodeURIComponent(returnedOrderId)}/sync`)
+        .then((res) => {
+          const status = String(res.data?.data?.status || '').toUpperCase();
+          if (status === 'PAID') {
+            showToast('success', `Pembayaran Midtrans ${returnedOrderId} lunas.`);
+          } else {
+            showToast('error', `Status pembayaran ${returnedOrderId}: ${status || 'PENDING'}.`);
+          }
+          loadPosData(true);
+        })
+        .catch(() => {
+          showToast('error', `Gagal menyinkronkan pembayaran ${returnedOrderId}.`);
+        });
+    }
+  }, [loadPosData, showToast]);
 
   // =========================================================================
   // KALKULASI HARGA (MARKUP, DISKON BERTINGKAT, SERVICE CHARGE, PB1)
@@ -621,6 +924,13 @@ export default function POSCashierView() {
     setCart((prev) => prev.map((i) => (i.uid === uid ? { ...i, qty: finalQty } : i)));
   };
 
+  const handleOpenTableModal = () => {
+    setIsTableModalOpen(true);
+    if (branch?.id) {
+      refreshTablesAndOrders(branch.id);
+    }
+  };
+
   const handleLoadActiveOrder = async (orderId: number) => {
     try {
       const res = await axios.get(`/api/pos/orders/${orderId}`);
@@ -716,7 +1026,7 @@ export default function POSCashierView() {
       return;
     }
     if (orderType === 'DINE_IN' && !selectedTable && !editingOrder) {
-      setIsTableModalOpen(true);
+      handleOpenTableModal();
       showToast('error', 'Pilih meja terlebih dahulu untuk Dine-In.');
       return;
     }
@@ -754,9 +1064,13 @@ export default function POSCashierView() {
       }
 
       resetTransactionState();
-      await loadPosData();
+      await loadPosData(true);
     } catch (err: any) {
       showToast('error', err?.response?.data?.message || 'Gagal mengirim pesanan.');
+      if (err?.response?.status === 422 && branch?.id) {
+        syncCatalog(branch.id, true);
+        refreshTablesAndOrders(branch.id);
+      }
     } finally {
       setSubmitting(false);
     }
@@ -775,7 +1089,7 @@ export default function POSCashierView() {
       return;
     }
     if (orderType === 'DINE_IN' && !selectedTable && !editingOrder) {
-      setIsTableModalOpen(true);
+      handleOpenTableModal();
       showToast('error', 'Pilih meja untuk transaksi Dine-In.');
       return;
     }
@@ -827,9 +1141,13 @@ export default function POSCashierView() {
         is_reprint: false,
       });
       resetTransactionState();
-      await loadPosData();
+      await loadPosData(true);
     } catch (err: any) {
       showToast('error', err?.response?.data?.message || 'Gagal memproses pembayaran.');
+      if (err?.response?.status === 422 && branch?.id) {
+        syncCatalog(branch.id, true);
+        refreshTablesAndOrders(branch.id);
+      }
     } finally {
       setSubmitting(false);
     }
@@ -932,6 +1250,9 @@ export default function POSCashierView() {
       setOpenBillStatusTab('IN_KITCHEN');
     }
     setIsOpenBillsModalOpen(true);
+    if (branch?.id) {
+      refreshTablesAndOrders(branch.id);
+    }
   };
 
   return (
@@ -1018,6 +1339,14 @@ export default function POSCashierView() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <span
+              title={formatSyncTime(lastSyncedAt)}
+              className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-700"
+            >
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+              LIVE
+            </span>
+
             <button
               onClick={handleOpenBillsModal}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-lg text-xs font-semibold transition-colors"
@@ -1032,8 +1361,8 @@ export default function POSCashierView() {
             </button>
 
             <button
-              onClick={loadPosData}
-              title="Sinkronisasi Ulang Data & Stok"
+              onClick={() => loadPosData(false)}
+              title={`Sinkronisasi Ulang Data & Stok (${formatSyncTime(lastSyncedAt)})`}
               className="p-2 bg-slate-100 hover:bg-slate-200 rounded-lg text-slate-600 transition-colors"
             >
               <RefreshCw size={15} className={loading ? 'animate-spin' : ''} />
@@ -1334,7 +1663,7 @@ export default function POSCashierView() {
           {orderType === 'DINE_IN' && !editingOrder && (
             <button
               type="button"
-              onClick={() => setIsTableModalOpen(true)}
+              onClick={handleOpenTableModal}
               className={`w-full px-3 py-2 rounded-xl border text-xs font-semibold flex items-center justify-between transition-colors ${
                 selectedTable
                   ? 'bg-indigo-50 border-indigo-200 text-indigo-700'

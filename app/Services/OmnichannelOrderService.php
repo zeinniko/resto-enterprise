@@ -22,6 +22,7 @@ class OmnichannelOrderService
      */
     public function getCatalogForBranch(int $branchId): array
     {
+        $version = $this->getCatalogVersion($branchId);
         $menus = DB::table('menu_items')
             ->where('is_active', true)
             ->orderBy('name')
@@ -161,8 +162,10 @@ class OmnichannelOrderService
         })->values();
 
         return [
-            'menus'    => $catalogMenus,
-            'packages' => $packages,
+            'menus'     => $catalogMenus,
+            'packages'  => $packages,
+            'version'   => $version,
+            'synced_at' => Carbon::now()->toIso8601String(),
         ];
     }
 
@@ -251,7 +254,7 @@ class OmnichannelOrderService
                         );
                     }
 
-                    $possible = (int) floor(($totalAvailInRecipeUnit + 0.0001) / $neededPerPortion);
+                    $possible = (int) floor(($totalAvailInRecipeUnit / $neededPerPortion) + 1e-6);
                     $maxAvailable = min($maxAvailable, $possible);
                 }
             }
@@ -540,10 +543,14 @@ class OmnichannelOrderService
                 'updated_at' => $now,
             ]);
 
-            DB::table('order_items')->where('order_id', $order->id)->update([
-                'kitchen_status' => 'SERVED',
-                'updated_at'     => $now,
-            ]);
+            DB::table('order_items')
+                ->where('order_id', $order->id)
+                ->where('is_voided', false)
+                ->whereNotIn('kitchen_status', ['VOID', 'VOIDED'])
+                ->update([
+                    'kitchen_status' => 'SERVED',
+                    'updated_at'     => $now,
+                ]);
 
             $settlement = $this->settlePaidOrderEffects(
                 $order,
@@ -646,6 +653,8 @@ class OmnichannelOrderService
 
         $orderItems = DB::table('order_items')
             ->where('order_id', $order->id)
+            ->where('is_voided', false)
+            ->whereNotIn('kitchen_status', ['VOID', 'VOIDED'])
             ->get()
             ->map(fn($row) => [
                 'menu_item_id' => $row->menu_item_id,
@@ -686,7 +695,7 @@ class OmnichannelOrderService
                     );
 
                     $deductInBatchUnit = min((float) $batch->current_qty, $neededInBatchUnit);
-                    $newBatchQty = round((float) $batch->current_qty - $deductInBatchUnit, 4);
+                    $newBatchQty = max(0, round((float) $batch->current_qty - $deductInBatchUnit, 4));
 
                     DB::table('stock_batches')->where('id', $batch->id)->update([
                         'current_qty' => $newBatchQty,
@@ -811,7 +820,10 @@ class OmnichannelOrderService
             return;
         }
 
-        $subtotal = (float) DB::table('order_items')->where('order_id', $orderId)->sum('subtotal');
+        $subtotal = (float) DB::table('order_items')
+            ->where('order_id', $orderId)
+            ->where('is_voided', false)
+            ->sum('subtotal');
 
         $discountAmount = 0.0;
         if ($discountId) {
@@ -1077,7 +1089,7 @@ class OmnichannelOrderService
                 );
             }
 
-            $minPortions = min($minPortions, (int) floor($totalAvailInRecipeUnit / $neededInRecipeUnit));
+            $minPortions = min($minPortions, (int) floor(($totalAvailInRecipeUnit / $neededInRecipeUnit) + 1e-6));
         }
 
         return $minPortions === PHP_INT_MAX ? null : max(0, $minPortions);
@@ -1107,5 +1119,53 @@ class OmnichannelOrderService
 
         $factor = $conversionMap["{$fromUnitId}:{$toUnitId}"] ?? 1.0;
         return $qty * $factor;
+    }
+
+    // 1) Tambahkan method baru ini (mis. tepat di atas getCatalogForBranch)
+    public function getCatalogVersion(int $branchId): string
+    {
+        $stockAgg = DB::table('stock_batches')
+            ->where('branch_id', $branchId)
+            ->selectRaw('COUNT(*) as cnt, COALESCE(SUM(current_qty), 0) as qty_sum, MAX(updated_at) as last_upd')
+            ->first();
+
+        $movementAgg = DB::table('stock_movements')
+            ->where('branch_id', $branchId)
+            ->selectRaw('COUNT(*) as cnt, COALESCE(MAX(id), 0) as max_id')
+            ->first();
+
+        $menuAgg = DB::table('menu_items')
+            ->where('is_active', true)
+            ->selectRaw('COUNT(*) as cnt, COALESCE(SUM(selling_price), 0) as price_sum, MAX(updated_at) as last_upd')
+            ->first();
+
+        $recipeAgg = DB::table('recipes')
+            ->where('is_active', true)
+            ->selectRaw('COUNT(*) as cnt, MAX(updated_at) as last_upd')
+            ->first();
+
+        $packageAgg = DB::table('menu_packages')
+            ->where('is_active', true)
+            ->selectRaw('COUNT(*) as cnt, COALESCE(SUM(package_price), 0) as price_sum, MAX(updated_at) as last_upd')
+            ->first();
+
+        $signature = [
+            $branchId,
+            $stockAgg->cnt ?? 0,
+            number_format((float) ($stockAgg->qty_sum ?? 0), 4, '.', ''),
+            (string) ($stockAgg->last_upd ?? ''),
+            $movementAgg->cnt ?? 0,
+            $movementAgg->max_id ?? 0,
+            $menuAgg->cnt ?? 0,
+            number_format((float) ($menuAgg->price_sum ?? 0), 2, '.', ''),
+            (string) ($menuAgg->last_upd ?? ''),
+            $recipeAgg->cnt ?? 0,
+            (string) ($recipeAgg->last_upd ?? ''),
+            $packageAgg->cnt ?? 0,
+            number_format((float) ($packageAgg->price_sum ?? 0), 2, '.', ''),
+            (string) ($packageAgg->last_upd ?? ''),
+        ];
+
+        return sha1(implode('|', $signature));
     }
 }

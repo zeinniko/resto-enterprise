@@ -80,7 +80,7 @@ class PosController extends Controller
             ->where('branches.is_active', true)
             ->select('branches.*')
             ->get()
-            ->map(fn ($b) => $this->attachBranchTaxRates($b));
+            ->map(fn($b) => $this->attachBranchTaxRates($b));
 
         // Cegah akses semua cabang secara otomatis jika user belum di-assign
         if ($branches->isEmpty()) {
@@ -152,6 +152,14 @@ class PosController extends Controller
         ]);
     }
 
+    private function noCacheJson(array $payload, int $status = 200): JsonResponse
+    {
+        return response()
+            ->json($payload, $status)
+            ->header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
+            ->header('Pragma', 'no-cache');
+    }
+
     // =========================================================================
     // 1. BOOTSTRAP & KATALOG MENU POS
     // =========================================================================
@@ -192,7 +200,7 @@ class PosController extends Controller
             ->latest('opened_at')
             ->first();
 
-        return response()->json([
+        return $this->noCacheJson([
             'success' => true,
             'data'    => [
                 'branch'           => $branch,
@@ -203,10 +211,11 @@ class PosController extends Controller
                 'cancel_reasons'   => $cancelReasons,
                 'membership_types' => $membershipTypes,
                 'stations'         => $stations,
+                'catalog_version'  => $this->orderService->getCatalogVersion($branchId),
                 'security_rules'   => [
-                    'max_free_reprint'               => (int) config('pos.max_free_reprint', 1),
-                    'petty_cash_approval_threshold'  => (float) config('pos.petty_cash_approval_threshold', 100000),
-                    'manual_discount_threshold_pct'  => (float) config('pos.manual_discount_threshold_pct', 10),
+                    'max_free_reprint'              => (int) config('pos.max_free_reprint', 1),
+                    'petty_cash_approval_threshold' => (float) config('pos.petty_cash_approval_threshold', 100000),
+                    'manual_discount_threshold_pct' => (float) config('pos.manual_discount_threshold_pct', 10),
                 ],
             ],
         ]);
@@ -217,9 +226,25 @@ class PosController extends Controller
         $userId   = $this->requireAuthenticatedUserId($request);
         $branchId = $this->resolveAuthorizedBranchId($request, $userId);
 
-        return response()->json([
-            'success' => true,
-            'data'    => $this->orderService->getCatalogForBranch($branchId),
+        $knownVersion   = $request->query('known_version');
+        $currentVersion = $this->orderService->getCatalogVersion($branchId);
+
+        if (is_string($knownVersion) && $knownVersion !== '' && hash_equals($currentVersion, $knownVersion)) {
+            return $this->noCacheJson([
+                'success'   => true,
+                'unchanged' => true,
+                'version'   => $currentVersion,
+                'data'      => null,
+            ]);
+        }
+
+        $catalog = $this->orderService->getCatalogForBranch($branchId);
+
+        return $this->noCacheJson([
+            'success'   => true,
+            'unchanged' => false,
+            'version'   => $catalog['version'] ?? $currentVersion,
+            'data'      => $catalog,
         ]);
     }
 
@@ -471,7 +496,7 @@ class PosController extends Controller
                 return $floor;
             });
 
-        return response()->json(['success' => true, 'data' => $floors]);
+        return $this->noCacheJson(['success' => true, 'data' => $floors]);
     }
 
     public function updateTableStatus(Request $request, int $tableId): JsonResponse
@@ -545,6 +570,7 @@ class PosController extends Controller
                 ->join('floors', 'tables.floor_id', '=', 'floors.id')
                 ->whereIn('tables.id', $lockIds)
                 ->select('tables.*', 'floors.branch_id')
+                ->orderBy('tables.id')
                 ->lockForUpdate()
                 ->get()
                 ->keyBy('id');
@@ -613,9 +639,9 @@ class PosController extends Controller
             ->leftJoin('tables', 'orders.table_id', '=', 'tables.id')
             ->leftJoin('users', 'orders.user_id', '=', 'users.id')
             ->where('orders.branch_id', $branchId)
-            ->when($request->shift_id, fn ($q, $s) => $q->where('orders.shift_id', $s))
-            ->when($request->status, fn ($q, $st) => $q->where('orders.status', $st))
-            ->when($request->active_only, fn ($q) => $q->whereNotIn('orders.status', Order::FINAL_STATUSES))
+            ->when($request->shift_id, fn($q, $s) => $q->where('orders.shift_id', $s))
+            ->when($request->status, fn($q, $st) => $q->where('orders.status', $st))
+            ->when($request->active_only, fn($q) => $q->whereNotIn('orders.status', Order::FINAL_STATUSES))
             ->select(
                 'orders.*',
                 'tables.number as table_number',
@@ -624,7 +650,7 @@ class PosController extends Controller
             ->orderByDesc('orders.id')
             ->paginate($request->integer('per_page', 20));
 
-        return response()->json(['success' => true, 'data' => $orders]);
+        return $this->noCacheJson(['success' => true, 'data' => $orders]);
     }
 
     public function showOrder(Request $request, int $orderId): JsonResponse
@@ -650,9 +676,14 @@ class PosController extends Controller
         $this->assertUserCanAccessBranch($request->user(), (int) $validated['branch_id']);
         $this->assertShiftIsOpenAndValid((int) $validated['shift_id'], (int) $validated['branch_id'], $userId, $request->user());
 
-        // Idempotency guard untuk mencegah order ganda akibat double-tap / retry
-        if (!empty($validated['idempotency_key']) && Schema::hasColumn('orders', 'idempotency_key')) {
-            $existing = DB::table('orders')->where('idempotency_key', $validated['idempotency_key'])->first();
+        $hasIdempotencyCol = !empty($validated['idempotency_key']) && Schema::hasColumn('orders', 'idempotency_key');
+
+        if ($hasIdempotencyCol) {
+            $existing = DB::table('orders')
+                ->where('branch_id', (int) $validated['branch_id'])
+                ->where('idempotency_key', $validated['idempotency_key'])
+                ->first();
+
             if ($existing) {
                 return response()->json([
                     'success' => true,
@@ -663,29 +694,32 @@ class PosController extends Controller
         }
 
         try {
-            $result = $this->orderService->createOrder([
-                ...$validated,
-                'channel' => Order::CHANNEL_POS,
-                'user_id' => $userId,
-            ]);
-
-            if (!empty($validated['idempotency_key']) && Schema::hasColumn('orders', 'idempotency_key')) {
-                $createdId = is_array($result['order']) ? $result['order']['id'] : $result['order']->id;
-                DB::table('orders')->where('id', $createdId)->update([
-                    'idempotency_key' => $validated['idempotency_key'],
+            $createdOrder = DB::transaction(function () use ($validated, $userId, $hasIdempotencyCol) {
+                $result = $this->orderService->createOrder([
+                    ...$validated,
+                    'channel' => Order::CHANNEL_POS,
+                    'user_id' => $userId,
                 ]);
-            }
+
+                if ($hasIdempotencyCol) {
+                    $createdId = is_array($result['order']) ? $result['order']['id'] : $result['order']->id;
+                    DB::table('orders')->where('id', $createdId)->update([
+                        'idempotency_key' => $validated['idempotency_key'],
+                    ]);
+                }
+
+                return $result['order'];
+            });
 
             return response()->json([
                 'success' => true,
                 'message' => 'Order berhasil dibuat dan dikirim ke dapur.',
-                'data'    => $result['order'],
+                'data'    => $createdOrder,
             ], 201);
         } catch (RuntimeException $e) {
             return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
         }
     }
-
     /**
      * Endpoint ATOMIC: Buat order / tambah item + langsung bayar dalam 1 transaksi DB
      */
@@ -698,8 +732,12 @@ class PosController extends Controller
             'shift_id'             => 'required|integer|exists:shifts,id',
             'table_id'             => 'nullable|integer|exists:tables,id',
             'order_type'           => ['required', Rule::in([
-                Order::TYPE_DINE_IN, Order::TYPE_TAKE_AWAY, Order::TYPE_DELIVERY_AGGREGATOR,
-                Order::TYPE_DIRECT_DELIVERY, Order::TYPE_KIOSK_PICKUP, Order::TYPE_QR_TABLE,
+                Order::TYPE_DINE_IN,
+                Order::TYPE_TAKE_AWAY,
+                Order::TYPE_DELIVERY_AGGREGATOR,
+                Order::TYPE_DIRECT_DELIVERY,
+                Order::TYPE_KIOSK_PICKUP,
+                Order::TYPE_QR_TABLE,
             ])],
             'sales_mode_code'      => 'nullable|string|exists:sales_modes,code',
             'discount_id'          => 'nullable|integer|exists:discounts,id',
@@ -717,34 +755,75 @@ class PosController extends Controller
             'reference_number'     => 'nullable|string|max:100',
         ]);
 
-        $this->assertUserCanAccessBranch($request->user(), (int) $validated['branch_id']);
-        $this->assertShiftIsOpenAndValid((int) $validated['shift_id'], (int) $validated['branch_id'], $userId, $request->user());
+        $branchId = (int) $validated['branch_id'];
+        $this->assertUserCanAccessBranch($request->user(), $branchId);
+        $this->assertShiftIsOpenAndValid((int) $validated['shift_id'], $branchId, $userId, $request->user());
 
-        // Cegah double-charge jika idempotency_key sudah selesai dibayar
-        if (!empty($validated['idempotency_key']) && Schema::hasColumn('orders', 'idempotency_key')) {
-            $alreadyPaid = DB::table('orders')
+        $hasIdempotencyCol = !empty($validated['idempotency_key']) && Schema::hasColumn('orders', 'idempotency_key');
+        $reusedOrderId = null;
+
+        if ($hasIdempotencyCol) {
+            $existingByKey = DB::table('orders')
+                ->where('branch_id', $branchId)
                 ->where('idempotency_key', $validated['idempotency_key'])
-                ->where('status', Order::STATUS_PAID)
                 ->first();
 
-            if ($alreadyPaid) {
-                return response()->json([
-                    'success' => true,
-                    'message' => 'Transaksi sudah diproses sebelumnya (idempotent replay).',
-                    'data'    => ['order' => $this->orderService->getOrderDetail((int) $alreadyPaid->id)],
-                ]);
+            if ($existingByKey) {
+                if ($existingByKey->status === Order::STATUS_PAID) {
+                    $lastPayment = Schema::hasTable('payments')
+                        ? DB::table('payments')->where('order_id', $existingByKey->id)->latest('id')->first()
+                        : null;
+
+                    return response()->json([
+                        'success' => true,
+                        'message' => 'Transaksi sudah diproses sebelumnya (idempotent replay).',
+                        'data'    => [
+                            'order'          => $this->orderService->getOrderDetail((int) $existingByKey->id),
+                            'payment_method' => $lastPayment->payment_method ?? $validated['payment_method'],
+                            'grand_total'    => (float) $existingByKey->grand_total,
+                            'amount_paid'    => (float) ($lastPayment->amount_paid ?? $existingByKey->grand_total),
+                            'change_amount'  => (float) ($lastPayment->change_amount ?? $lastPayment->change_given ?? 0),
+                        ],
+                    ]);
+                }
+
+                if (in_array($existingByKey->status, Order::FINAL_STATUSES, true)) {
+                    return response()->json([
+                        'success' => false,
+                        'message' => 'Transaksi dengan kunci idempotency ini sudah dibatalkan/di-void.',
+                    ], 422);
+                }
+
+                if (empty($validated['order_id'])) {
+                    $reusedOrderId = (int) $existingByKey->id;
+                }
             }
         }
 
-        if (empty($validated['order_id']) && empty($validated['items'])) {
+        if (empty($validated['order_id']) && !$reusedOrderId && empty($validated['items'])) {
             return response()->json(['success' => false, 'message' => 'Order baru wajib memiliki minimal 1 item.'], 422);
         }
 
         try {
-            $paymentResult = DB::transaction(function () use ($validated, $userId, $paymentService) {
-                $targetOrderId = $validated['order_id'] ?? null;
+            $paymentResult = DB::transaction(function () use ($validated, $branchId, $userId, $paymentService, $hasIdempotencyCol, $reusedOrderId) {
+                $targetOrderId = !empty($validated['order_id']) ? (int) $validated['order_id'] : $reusedOrderId;
 
-                if (!$targetOrderId) {
+                if ($targetOrderId) {
+                    $lockedOrder = DB::table('orders')->where('id', $targetOrderId)->lockForUpdate()->first();
+                    abort_if(!$lockedOrder, 404, 'Order tidak ditemukan.');
+                    abort_if((int) $lockedOrder->branch_id !== $branchId, 403, 'Order bukan milik cabang aktif.');
+                    abort_if(in_array($lockedOrder->status, Order::FINAL_STATUSES, true), 422, 'Order sudah selesai/dibatalkan.');
+
+                    // Hindari menambah ulang item bila order berasal dari idempotency key yang sama (sudah dibuat)
+                    if (!empty($validated['items']) && !$reusedOrderId) {
+                        $this->orderService->addItemsToOrder($targetOrderId, [
+                            'sales_mode_code'    => $validated['sales_mode_code'] ?? null,
+                            'discount_id'        => $validated['discount_id'] ?? null,
+                            'membership_type_id' => $validated['membership_type_id'] ?? null,
+                            'items'              => $validated['items'],
+                        ]);
+                    }
+                } else {
                     $created = $this->orderService->createOrder([
                         ...$validated,
                         'channel' => Order::CHANNEL_POS,
@@ -752,21 +831,14 @@ class PosController extends Controller
                     ]);
                     $targetOrderId = is_array($created['order']) ? $created['order']['id'] : $created['order']->id;
 
-                    if (!empty($validated['idempotency_key']) && Schema::hasColumn('orders', 'idempotency_key')) {
+                    if ($hasIdempotencyCol) {
                         DB::table('orders')->where('id', $targetOrderId)->update([
                             'idempotency_key' => $validated['idempotency_key'],
                         ]);
                     }
-                } elseif (!empty($validated['items'])) {
-                    $this->orderService->addItemsToOrder((int) $targetOrderId, [
-                        'sales_mode_code'    => $validated['sales_mode_code'] ?? null,
-                        'discount_id'        => $validated['discount_id'] ?? null,
-                        'membership_type_id' => $validated['membership_type_id'] ?? null,
-                        'items'              => $validated['items'],
-                    ]);
                 }
 
-                return $paymentService->processPosDirectPayment((int) $targetOrderId, [
+                return $paymentService->processPosDirectPayment($targetOrderId, [
                     'payment_method'     => $validated['payment_method'],
                     'amount_paid'        => $validated['amount_paid'],
                     'reference_number'   => $validated['reference_number'] ?? null,
@@ -789,6 +861,13 @@ class PosController extends Controller
     public function addOrderItems(Request $request, int $orderId): JsonResponse
     {
         $this->requireAuthenticatedUserId($request);
+        $orderRow = DB::table('orders')->where('id', $orderId)->first();
+        if (!$orderRow) {
+            return response()->json(['success' => false, 'message' => 'Order tidak ditemukan.'], 404);
+        }
+
+        $this->assertUserCanAccessBranch($request->user(), (int) $orderRow->branch_id);
+
         $validated = $request->validate([
             'sales_mode_code'      => 'nullable|string|exists:sales_modes,code',
             'discount_id'          => 'nullable|integer|exists:discounts,id',
@@ -813,6 +892,39 @@ class PosController extends Controller
         }
     }
 
+    public function payOrder(Request $request, int $orderId, OmnichannelPaymentService $paymentService): JsonResponse
+    {
+        $userId   = $this->requireAuthenticatedUserId($request);
+        $orderRow = DB::table('orders')->where('id', $orderId)->first();
+        if (!$orderRow) {
+            return response()->json(['success' => false, 'message' => 'Order tidak ditemukan.'], 404);
+        }
+
+        $this->assertUserCanAccessBranch($request->user(), (int) $orderRow->branch_id);
+
+        $validated = $request->validate([
+            'payment_method'     => ['required', Rule::in(['CASH', 'DEBIT_CARD', 'CREDIT_CARD', 'QRIS', 'GOFOOD', 'GRABFOOD', 'SHOPEEFOOD'])],
+            'amount_paid'        => 'required|numeric|min:0',
+            'reference_number'   => 'nullable|string|max:100',
+            'discount_id'        => 'nullable|integer|exists:discounts,id',
+            'membership_type_id' => 'nullable|integer|exists:membership_types,id',
+        ]);
+
+        try {
+            $result = $paymentService->processPosDirectPayment($orderId, [
+                ...$validated,
+                'user_id' => $userId,
+            ]);
+
+            return response()->json([
+                'success' => true,
+                'message' => 'Pembayaran berhasil diproses.',
+                'data'    => $result,
+            ]);
+        } catch (RuntimeException $e) {
+            return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
+        }
+    }
     /**
      * SOFT VOID item + simpan alasan + wajib PIN Supervisor bila sudah dikirim ke dapur
      */
@@ -1058,8 +1170,8 @@ class PosController extends Controller
             ->join('menu_items', 'order_items.menu_item_id', '=', 'menu_items.id')
             ->leftJoin('tables', 'orders.table_id', '=', 'tables.id')
             ->where('orders.branch_id', $branchId)
-            ->when(!$showVoid, fn ($q) => $q->whereNotIn('orders.status', Order::FINAL_STATUSES))
-            ->when($stationId && Schema::hasColumn('menu_items', 'station_id'), fn ($q) => $q->where('menu_items.station_id', $stationId))
+            ->when(!$showVoid, fn($q) => $q->whereNotIn('orders.status', Order::FINAL_STATUSES))
+            ->when($stationId && Schema::hasColumn('menu_items', 'station_id'), fn($q) => $q->where('menu_items.station_id', $stationId))
             ->whereIn('order_items.kitchen_status', $statuses)
             ->select(
                 'order_items.id',
@@ -1081,8 +1193,10 @@ class PosController extends Controller
         return response()->json(['success' => true, 'data' => $items]);
     }
 
+    // 5) updateKitchenStatus(), receiptData(), kitchenTicket() — tambahkan auth, branch check & lock status final
     public function updateKitchenStatus(Request $request, int $orderItemId): JsonResponse
     {
+        $this->requireAuthenticatedUserId($request);
         $validated = $request->validate([
             'kitchen_status' => ['required', Rule::in(['PENDING', 'COOKING', 'READY', 'SERVED'])],
         ]);
@@ -1090,6 +1204,17 @@ class PosController extends Controller
         $item = DB::table('order_items')->where('id', $orderItemId)->first();
         if (!$item || !empty($item->is_voided)) {
             return response()->json(['success' => false, 'message' => 'Item order tidak ditemukan atau sudah di-void.'], 404);
+        }
+
+        $order = DB::table('orders')->where('id', $item->order_id)->first();
+        if (!$order) {
+            return response()->json(['success' => false, 'message' => 'Order tidak ditemukan.'], 404);
+        }
+
+        $this->assertUserCanAccessBranch($request->user(), (int) $order->branch_id);
+
+        if (in_array($order->status, [Order::STATUS_CANCELLED, Order::STATUS_VOIDED], true)) {
+            return response()->json(['success' => false, 'message' => 'Order sudah dibatalkan/di-void.'], 422);
         }
 
         $now = Carbon::now();
@@ -1104,8 +1229,7 @@ class PosController extends Controller
             ->where('kitchen_status', '!=', 'SERVED')
             ->count();
 
-        $order = DB::table('orders')->where('id', $item->order_id)->first();
-        if ($order && !in_array($order->status, [...Order::FINAL_STATUSES, Order::STATUS_BILL_PRINTED, Order::STATUS_PARTIAL_PAID], true)) {
+        if (!in_array($order->status, [...Order::FINAL_STATUSES, Order::STATUS_BILL_PRINTED, Order::STATUS_PARTIAL_PAID], true)) {
             DB::table('orders')->where('id', $order->id)->update([
                 'status'     => $unservedCount === 0 ? Order::STATUS_SERVED : Order::STATUS_IN_KITCHEN,
                 'updated_at' => $now,
@@ -1117,6 +1241,42 @@ class PosController extends Controller
             'message' => 'Status dapur diperbarui.',
             'data'    => DB::table('order_items')->where('id', $orderItemId)->first(),
         ]);
+    }
+
+    public function receiptData(Request $request, int $orderId, ReceiptService $receiptService): JsonResponse
+    {
+        $this->requireAuthenticatedUserId($request);
+        $orderRow = DB::table('orders')->where('id', $orderId)->first();
+        if (!$orderRow) {
+            return response()->json(['success' => false, 'message' => 'Order tidak ditemukan.'], 404);
+        }
+
+        $this->assertUserCanAccessBranch($request->user(), (int) $orderRow->branch_id);
+
+        $paperWidth = (string) $request->query('paper', '80mm');
+        try {
+            $receipt = $receiptService->buildCustomerReceipt($orderId, $paperWidth);
+            return response()->json(['success' => true, 'data' => $receipt]);
+        } catch (RuntimeException $e) {
+            return response()->json(['success' => false, 'message' => $e->getMessage()], 404);
+        }
+    }
+
+    public function kitchenTicket(Request $request, int $orderId, ReceiptService $receiptService): JsonResponse
+    {
+        $this->requireAuthenticatedUserId($request);
+        $orderRow = DB::table('orders')->where('id', $orderId)->first();
+        if (!$orderRow) {
+            return response()->json(['success' => false, 'message' => 'Order tidak ditemukan.'], 404);
+        }
+
+        $this->assertUserCanAccessBranch($request->user(), (int) $orderRow->branch_id);
+
+        try {
+            return response()->json(['success' => true, 'data' => $receiptService->buildKitchenTicket($orderId)]);
+        } catch (RuntimeException $e) {
+            return response()->json(['success' => false, 'message' => $e->getMessage()], 404);
+        }
     }
 
     /**
@@ -1167,77 +1327,77 @@ class PosController extends Controller
         return response()->json(['success' => true, 'data' => $receipt]);
     }
 
-    public function receiptData(Request $request, int $orderId, ReceiptService $receiptService): JsonResponse
-    {
-        $paperWidth = (string) $request->query('paper', '80mm');
-        try {
-            $receipt = $receiptService->buildCustomerReceipt($orderId, $paperWidth);
-            return response()->json(['success' => true, 'data' => $receipt]);
-        } catch (RuntimeException $e) {
-            return response()->json(['success' => false, 'message' => $e->getMessage()], 404);
-        }
-    }
 
-    public function kitchenTicket(int $orderId, ReceiptService $receiptService): JsonResponse
-    {
-        try {
-            return response()->json(['success' => true, 'data' => $receiptService->buildKitchenTicket($orderId)]);
-        } catch (RuntimeException $e) {
-            return response()->json(['success' => false, 'message' => $e->getMessage()], 404);
-        }
-    }
-
+    // 6) reprintReceipt() — hanya order PAID + atomic lock agar batas max_free_reprint akurat
     public function reprintReceipt(Request $request, int $order, ReceiptService $receiptService): JsonResponse
     {
-        $userId   = $this->requireAuthenticatedUserId($request);
-        $orderRow = DB::table('orders')->where('id', $order)->first();
-        if (!$orderRow) {
-            return response()->json(['success' => false, 'message' => 'Order tidak ditemukan.'], 404);
-        }
+        $userId = $this->requireAuthenticatedUserId($request);
 
-        $this->assertUserCanAccessBranch($request->user(), (int) $orderRow->branch_id);
-
-        $maxFreeReprint = (int) config('pos.max_free_reprint', 1);
-        $nextCount      = ((int) ($orderRow->reprint_count ?? 0)) + 1;
-        $approver       = null;
-
-        if ($nextCount > $maxFreeReprint) {
-            $approver = $this->resolveSupervisorApprover(
-                $request,
-                (int) $orderRow->branch_id,
-                $request->input('supervisor_pin'),
-                $request->input('supervisor_login')
-            );
-            if (!$approver) {
-                return response()->json([
-                    'success' => false,
-                    'message' => "Reprint ke-{$nextCount} melebihi batas ({$maxFreeReprint}). Wajib PIN Supervisor.",
-                ], 403);
+        $result = DB::transaction(function () use ($request, $order, $userId) {
+            $orderRow = DB::table('orders')->where('id', $order)->lockForUpdate()->first();
+            if (!$orderRow) {
+                return ['error' => 'Order tidak ditemukan.', 'code' => 404];
             }
+
+            $this->assertUserCanAccessBranch($request->user(), (int) $orderRow->branch_id);
+
+            if ($orderRow->status !== Order::STATUS_PAID) {
+                return [
+                    'error' => 'Reprint struk resmi hanya untuk transaksi berstatus PAID. Untuk Open Bill gunakan Tagihan Sementara.',
+                    'code'  => 422,
+                ];
+            }
+
+            $maxFreeReprint = (int) config('pos.max_free_reprint', 1);
+            $nextCount      = ((int) ($orderRow->reprint_count ?? 0)) + 1;
+            $approver       = null;
+
+            if ($nextCount > $maxFreeReprint) {
+                $approver = $this->resolveSupervisorApprover(
+                    $request,
+                    (int) $orderRow->branch_id,
+                    $request->input('supervisor_pin'),
+                    $request->input('supervisor_login')
+                );
+                if (!$approver) {
+                    return [
+                        'error' => "Reprint ke-{$nextCount} melebihi batas ({$maxFreeReprint}). Wajib PIN Supervisor.",
+                        'code'  => 403,
+                    ];
+                }
+            }
+
+            DB::table('orders')->where('id', $orderRow->id)->update([
+                'reprint_count' => $nextCount,
+                'updated_at'    => Carbon::now(),
+            ]);
+
+            PosAuditLog::record([
+                'branch_id'   => (int) $orderRow->branch_id,
+                'shift_id'    => $orderRow->shift_id,
+                'order_id'    => $orderRow->id,
+                'event_type'  => 'REPRINT_RECEIPT',
+                'severity'    => $nextCount > $maxFreeReprint ? PosAuditLog::SEVERITY_WARNING : PosAuditLog::SEVERITY_INFO,
+                'actor_id'    => $userId,
+                'approved_by' => $approver?->id,
+                'description' => "Reprint struk ke-{$nextCount}",
+                'metadata'    => ['reprint_count' => $nextCount],
+            ]);
+
+            return ['order_row' => $orderRow, 'next_count' => $nextCount];
+        });
+
+        if (isset($result['error'])) {
+            return response()->json(['success' => false, 'message' => $result['error']], $result['code']);
         }
 
-        DB::table('orders')->where('id', $orderRow->id)->update([
-            'reprint_count' => $nextCount,
-            'updated_at'    => Carbon::now(),
-        ]);
-
-        PosAuditLog::record([
-            'branch_id'   => (int) $orderRow->branch_id,
-            'shift_id'    => $orderRow->shift_id,
-            'order_id'    => $orderRow->id,
-            'event_type'  => 'REPRINT_RECEIPT',
-            'severity'    => $nextCount > $maxFreeReprint ? PosAuditLog::SEVERITY_WARNING : PosAuditLog::SEVERITY_INFO,
-            'actor_id'    => $userId,
-            'approved_by' => $approver?->id,
-            'description' => "Reprint struk ke-{$nextCount}",
-            'metadata'    => ['reprint_count' => $nextCount],
-        ]);
-
+        $orderRow   = $result['order_row'];
+        $nextCount  = $result['next_count'];
         $paperWidth = (string) $request->query('paper', '80mm');
         $receipt    = str_starts_with($orderRow->order_number, 'KSK-')
             ? $receiptService->buildKioskPickupReceipt($orderRow->order_number, $paperWidth, true, $nextCount)
             : $receiptService->buildCustomerReceipt((int) $orderRow->id, $paperWidth, true, $nextCount);
-            
+
         $receipt['is_reprint']    = true;
         $receipt['reprint_count'] = $nextCount;
         $receipt['watermark']     = "REPRINT #{$nextCount} / COPY";
@@ -1268,35 +1428,6 @@ class PosController extends Controller
         return response()->json(['success' => true, 'message' => 'Pembukaan laci dicatat di audit log.']);
     }
 
-    // =========================================================================
-    // 6. PEMBAYARAN
-    // =========================================================================
-    public function payOrder(Request $request, int $orderId, OmnichannelPaymentService $paymentService): JsonResponse
-    {
-        $userId = $this->requireAuthenticatedUserId($request);
-        $validated = $request->validate([
-            'payment_method'     => ['required', Rule::in(['CASH', 'DEBIT_CARD', 'CREDIT_CARD', 'QRIS', 'GOFOOD', 'GRABFOOD', 'SHOPEEFOOD'])],
-            'amount_paid'        => 'required|numeric|min:0',
-            'reference_number'   => 'nullable|string|max:100',
-            'discount_id'        => 'nullable|integer|exists:discounts,id',
-            'membership_type_id' => 'nullable|integer|exists:membership_types,id',
-        ]);
-
-        try {
-            $result = $paymentService->processPosDirectPayment($orderId, [
-                ...$validated,
-                'user_id' => $userId,
-            ]);
-
-            return response()->json([
-                'success' => true,
-                'message' => 'Pembayaran berhasil diproses.',
-                'data'    => $result,
-            ]);
-        } catch (RuntimeException $e) {
-            return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
-        }
-    }
 
     // =========================================================================
     // 7. KAS KECIL & MEMBER
@@ -1316,6 +1447,10 @@ class PosController extends Controller
         ]);
 
         $this->assertUserCanAccessBranch($request->user(), (int) $validated['branch_id']);
+
+        if (!empty($validated['shift_id'])) {
+            $this->assertShiftIsOpenAndValid((int) $validated['shift_id'], (int) $validated['branch_id'], $userId, $request->user());
+        }
 
         $threshold = (float) config('pos.petty_cash_approval_threshold', 100000);
         $approver  = null;
@@ -1381,7 +1516,7 @@ class PosController extends Controller
         if (!empty($validated['code'])) {
             $matchedTier = $tiers->firstWhere('code', strtoupper($validated['code']));
         } elseif (isset($validated['points'])) {
-            $matchedTier = $tiers->first(fn ($t) => (int) $validated['points'] >= (int) $t->min_points);
+            $matchedTier = $tiers->first(fn($t) => (int) $validated['points'] >= (int) $t->min_points);
         } else {
             $matchedTier = $tiers->last();
         }
@@ -1405,8 +1540,12 @@ class PosController extends Controller
             'shift_id'             => 'required|integer|exists:shifts,id',
             'table_id'             => 'nullable|integer|exists:tables,id',
             'order_type'           => ['required', Rule::in([
-                Order::TYPE_DINE_IN, Order::TYPE_TAKE_AWAY, Order::TYPE_DELIVERY_AGGREGATOR,
-                Order::TYPE_DIRECT_DELIVERY, Order::TYPE_KIOSK_PICKUP, Order::TYPE_QR_TABLE,
+                Order::TYPE_DINE_IN,
+                Order::TYPE_TAKE_AWAY,
+                Order::TYPE_DELIVERY_AGGREGATOR,
+                Order::TYPE_DIRECT_DELIVERY,
+                Order::TYPE_KIOSK_PICKUP,
+                Order::TYPE_QR_TABLE,
             ])],
             'sales_mode_code'      => 'nullable|string|exists:sales_modes,code',
             'discount_id'          => 'nullable|integer|exists:discounts,id',
@@ -1493,11 +1632,19 @@ class PosController extends Controller
 
         $roles = array_map('strtoupper', config('pos.supervisor_roles', ['SUPERVISOR', 'MANAGER', 'OWNER', 'ADMIN', 'SUPER_ADMIN']));
 
-        $candidates = User::where('is_active', true)
+        $query = User::where('is_active', true)
             ->whereNotNull('pin')
-            ->when($login, fn ($q) => $q->where(fn ($sub) => $sub->where('username', $login)->orWhere('email', $login)))
-            ->whereIn(DB::raw('UPPER(role)'), $roles)
-            ->get();
+            ->whereIn(DB::raw('UPPER(role)'), $roles);
+
+        if ($login !== null && $login !== '') {
+            $query->where(
+                fn($sub) => $sub
+                    ->where('username', $login)
+                    ->orWhere('email', $login)
+            );
+        }
+
+        $candidates = $query->get();
 
         foreach ($candidates as $candidate) {
             if (!Hash::check($pin, $candidate->pin)) {
@@ -1544,8 +1691,8 @@ class PosController extends Controller
         if (!empty($paidOrderIds) && Schema::hasTable('payments')) {
             $hasAmountPaid   = Schema::hasColumn('payments', 'amount_paid');
             $hasChangeAmount = Schema::hasColumn('payments', 'change_amount');
+            $hasChangeGiven  = Schema::hasColumn('payments', 'change_given');
             $hasStatus       = Schema::hasColumn('payments', 'status');
-
             $paymentsQuery = DB::table('payments')->whereIn('order_id', $paidOrderIds);
             if ($hasStatus) {
                 $paymentsQuery->whereIn('status', ['PAID', 'SETTLED', 'SUCCESS']);
@@ -1553,13 +1700,16 @@ class PosController extends Controller
 
             foreach ($paymentsQuery->get() as $pay) {
                 $method = strtoupper((string) ($pay->payment_method ?? 'OTHER'));
+                $changeVal = $hasChangeAmount
+                    ? (float) ($pay->change_amount ?? 0)
+                    : ($hasChangeGiven ? (float) ($pay->change_given ?? 0) : 0.0);
+
                 $netAmount = $hasAmountPaid
-                    ? (float) $pay->amount_paid - ($hasChangeAmount ? (float) ($pay->change_amount ?? 0) : 0.0)
+                    ? (float) $pay->amount_paid - $changeVal
                     : (float) ($pay->amount ?? 0.0);
-
                 $netAmount = max(0.0, $netAmount);
-                $salesByMethod[$method] = round(($salesByMethod[$method] ?? 0.0) + $netAmount, 2);
 
+                $salesByMethod[$method] = round(($salesByMethod[$method] ?? 0.0) + $netAmount, 2);
                 if ($method === 'CASH') {
                     $cashSalesNet += $netAmount;
                 }
