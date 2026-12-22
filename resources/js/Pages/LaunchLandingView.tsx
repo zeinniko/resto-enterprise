@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Head, Link } from '@inertiajs/react';
+import { Head } from '@inertiajs/react';
 import {
-  ArrowRight,
   Bell,
   CalendarCheck2,
   Check,
@@ -14,11 +13,6 @@ import {
   Ticket,
   Wifi,
 } from 'lucide-react';
-
-interface LaunchLandingProps {
-  isAuthenticated?: boolean;
-  homeUrl?: string;
-}
 
 interface TimeLeft {
   days: number;
@@ -54,7 +48,7 @@ function StoreBadges() {
     <div className="flex flex-wrap items-center gap-3">
       {/* Google Play Badge */}
       <a
-        href="#early-access"
+        href="#unduh"
         className="inline-flex items-center gap-2.5 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white shadow-sm transition-all"
       >
         <svg viewBox="0 0 24 24" className="w-5 h-5 fill-current shrink-0" aria-hidden="true">
@@ -70,7 +64,7 @@ function StoreBadges() {
 
       {/* App Store Badge */}
       <a
-        href="#early-access"
+        href="#unduh"
         className="inline-flex items-center gap-2.5 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white shadow-sm transition-all"
       >
         <svg viewBox="0 0 24 24" className="w-5 h-5 fill-current shrink-0" aria-hidden="true">
@@ -87,10 +81,7 @@ function StoreBadges() {
   );
 }
 
-export default function LaunchLandingView({
-  isAuthenticated = false,
-  homeUrl = '/login',
-}: LaunchLandingProps) {
+export default function LaunchLandingView() {
   const targetMs = useMemo(() => new Date(LAUNCH_TARGET_ISO).getTime(), []);
   const [timeLeft, setTimeLeft] = useState<TimeLeft>(() => getTimeLeft(targetMs));
   const [activeTab, setActiveTab] = useState<'member' | 'booking'>('member');
@@ -113,7 +104,11 @@ export default function LaunchLandingView({
       price: 'Rp149.000',
       period: '/ bulan',
       desc: 'Cocok untuk pelanggan setia yang rutin ngopi setiap minggu.',
-      benefits: ['10 cup kopi pilihan per bulan', 'Prioritas antrean QR Order', 'Bonus 500 poin loyalty'],
+      benefits: [
+        '10 cup kopi pilihan per bulan',
+        'Prioritas antrean QR Order',
+        'Bonus 500 poin loyalty',
+      ],
       highlight: false,
     },
     {
@@ -134,7 +129,11 @@ export default function LaunchLandingView({
       price: 'Rp499.000',
       period: '/ bulan',
       desc: 'Satu paket langganan untuk hingga 4 anggota keluarga.',
-      benefits: ['Berbagi saldo poin antar anggota', 'Cashback 15% setiap transaksi', 'Akses menu seasonal lebih awal'],
+      benefits: [
+        'Berbagi saldo poin antar anggota',
+        'Cashback 15% setiap transaksi',
+        'Akses menu seasonal lebih awal',
+      ],
       highlight: false,
     },
   ];
@@ -145,48 +144,43 @@ export default function LaunchLandingView({
 
       {/* Top Ribbon */}
       <div className="bg-emerald-600 text-white text-[11px] font-bold tracking-wide">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-9 flex items-center justify-center gap-2">
-          <Sparkles size={13} />
-          <span>Peluncuran Resmi 1 Maret 2027 · Daftar early access untuk bonus 1.000 poin member</span>
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-9 flex items-center justify-center gap-2 text-center">
+          <Sparkles size={13} className="shrink-0" />
+          <span>Peluncuran Resmi 1 Maret 2027 · Bonus 1.000 poin member untuk pengguna perdana</span>
         </div>
       </div>
 
-      {/* Navbar */}
+      {/* Navbar Bersih (Tanpa Tombol Login / Buka Panel) */}
       <header className="sticky top-0 z-40 bg-white/85 backdrop-blur-md border-b border-slate-200/80">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shadow-sm">
               <Store size={19} />
             </div>
-            <div>
+            <div className="flex items-center gap-2">
               <span className="font-black text-base tracking-tight text-slate-900">
                 Resto<span className="text-emerald-600">Flow</span>
               </span>
-              <span className="hidden sm:inline-block ml-2 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-extrabold">
+              <span className="hidden sm:inline-block px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-extrabold">
                 COMING MAR 2027
               </span>
             </div>
           </div>
 
-          <nav className="hidden md:flex items-center gap-7 text-sm font-semibold text-slate-600">
+          <nav className="flex items-center gap-5 sm:gap-7 text-xs sm:text-sm font-semibold text-slate-600">
             <a href="#aplikasi" className="hover:text-emerald-600 transition-colors">
-              Fitur Aplikasi
+              Fitur
             </a>
             <a href="#paket" className="hover:text-emerald-600 transition-colors">
-              Paket Langganan
+              Langganan
             </a>
-            <a href="#early-access" className="hover:text-emerald-600 transition-colors">
+            <a
+              href="#unduh"
+              className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold transition-colors"
+            >
               Unduh App
             </a>
           </nav>
-
-          <Link
-            href={homeUrl}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 hover:bg-emerald-600 text-white text-xs sm:text-sm font-bold transition-colors"
-          >
-            {isAuthenticated ? 'Buka Panel' : 'Login Staf'}
-            <ArrowRight size={14} />
-          </Link>
         </div>
       </header>
 
@@ -246,7 +240,7 @@ export default function LaunchLandingView({
             <div className="pt-2 space-y-2.5">
               <StoreBadges />
               <p className="text-xs text-slate-500 font-medium">
-                Tersedia segera di Android &amp; iOS — notifikasi rilis otomatis saat 1 Maret 2027.
+                Tersedia segera di Android &amp; iOS — rilis serentak 1 Maret 2027.
               </p>
             </div>
           </div>
@@ -254,10 +248,8 @@ export default function LaunchLandingView({
           {/* Kolom Kanan: Mockup Perangkat HP Interaktif */}
           <div className="lg:col-span-5 flex justify-center">
             <div className="relative w-[305px] sm:w-[325px]">
-              {/* Soft Shadow Backdrop */}
               <div className="absolute -inset-4 bg-gradient-to-tr from-emerald-200/50 via-white to-amber-200/40 rounded-[3.5rem] blur-xl -z-10" />
 
-              {/* Phone Bezel Frame */}
               <div className="rounded-[2.8rem] bg-slate-900 p-3 shadow-2xl shadow-slate-300/80 ring-1 ring-slate-900/10">
                 <div className="rounded-[2.2rem] bg-[#F8FAFC] overflow-hidden flex flex-col">
                   {/* Status Bar + Notch */}
@@ -276,7 +268,7 @@ export default function LaunchLandingView({
                   <div className="px-5 pt-2 pb-4 bg-white border-b border-slate-100">
                     <div className="flex items-center justify-between">
                       <div>
-                        <p className="text-[11px] text-slate-500 font-medium">Halo, Andi 👋</p>
+                        <p className="text-[11px] text-slate-500 font-medium">Halo, Andi</p>
                         <p className="text-sm font-black text-slate-900">RestoFlow Member</p>
                       </div>
                       <button
@@ -289,7 +281,6 @@ export default function LaunchLandingView({
                       </button>
                     </div>
 
-                    {/* Switcher di dalam layar HP */}
                     <div className="mt-3 grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-xl text-[11px] font-bold">
                       <button
                         type="button"
@@ -316,11 +307,10 @@ export default function LaunchLandingView({
                     </div>
                   </div>
 
-                  {/* App Body Content */}
+                  {/* App Body */}
                   <div className="p-4 space-y-3.5 min-h-[370px]">
                     {activeTab === 'member' ? (
                       <>
-                        {/* Loyalty Card */}
                         <div className="rounded-2xl bg-gradient-to-br from-emerald-600 to-teal-700 p-4 text-white shadow-md">
                           <div className="flex items-center justify-between">
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white/20 text-[10px] font-extrabold">
@@ -342,7 +332,6 @@ export default function LaunchLandingView({
                           </div>
                         </div>
 
-                        {/* Langganan Aktif */}
                         <div className="rounded-2xl bg-white border border-slate-200 p-3.5 shadow-sm">
                           <div className="flex items-center justify-between">
                             <div className="flex items-center gap-2">
@@ -368,7 +357,6 @@ export default function LaunchLandingView({
                           </p>
                         </div>
 
-                        {/* Voucher Row */}
                         <div className="rounded-2xl bg-white border border-slate-200 p-3.5 flex items-center justify-between shadow-sm">
                           <div className="flex items-center gap-2.5">
                             <div className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center">
@@ -386,7 +374,6 @@ export default function LaunchLandingView({
                       </>
                     ) : (
                       <>
-                        {/* Booking Meja & Langganan */}
                         <div className="rounded-2xl bg-white border border-emerald-200 p-4 shadow-sm space-y-3">
                           <div className="flex items-center justify-between">
                             <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">
@@ -432,7 +419,6 @@ export default function LaunchLandingView({
                     )}
                   </div>
 
-                  {/* Home Indicator */}
                   <div className="py-2 bg-white flex justify-center">
                     <div className="w-24 h-1 rounded-full bg-slate-300" />
                   </div>
@@ -538,14 +524,14 @@ export default function LaunchLandingView({
                 </ul>
 
                 <a
-                  href="#early-access"
+                  href="#unduh"
                   className={`w-full py-3 rounded-xl text-center text-sm font-extrabold transition-colors ${
                     plan.highlight
                       ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
                       : 'bg-slate-100 hover:bg-slate-200 text-slate-900'
                   }`}
                 >
-                  Pilih Paket
+                  Dapatkan Saat Rilis
                 </a>
               </div>
             ))}
@@ -554,7 +540,7 @@ export default function LaunchLandingView({
       </section>
 
       {/* Bottom CTA: Available on Play Store & App Store */}
-      <section id="early-access" className="py-16 bg-white border-t border-slate-200/80">
+      <section id="unduh" className="py-16 bg-white border-t border-slate-200/80">
         <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 text-center">
           <div className="rounded-3xl bg-emerald-50 border border-emerald-200 p-8 sm:p-12 space-y-5">
             <h2 className="text-2xl sm:text-3xl font-black text-slate-900">
