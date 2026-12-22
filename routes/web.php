@@ -46,6 +46,12 @@ use App\Http\Controllers\ServiceChargeController;
 use App\Http\Controllers\PayrollController;
 use App\Http\Controllers\QrOrderPageController;
 
+use App\Http\Controllers\MidtransReturnController;
+
+// Return URL terpusat Midtrans (dipakai bersama oleh QR Table, Kiosk, dan POS)
+Route::get('/payments/midtrans/return', MidtransReturnController::class)
+    ->name('payments.midtrans.return');
+    
 // PUBLIC QR TABLE SELF-ORDERING (Tanpa login / auth)
 Route::prefix('qr-order')->name('qr-order.')->group(function () {
     Route::get('/', [QrOrderPageController::class, 'index'])->name('index');

@@ -984,13 +984,6 @@ export default function POSCashierView() {
         {/* Top Bar */}
         <div className="h-16 px-5 bg-white flex items-center justify-between border-b border-slate-200 shrink-0 gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <Link
-              href="/dashboard"
-              className="p-2 bg-slate-100 hover:bg-slate-200 rounded-lg text-slate-600 transition-colors shrink-0"
-              title="Kembali ke Backoffice"
-            >
-              <ArrowLeft size={16} />
-            </Link>
             <div className="truncate">
               <div className="flex items-center gap-2">
                 <h2 className="font-bold text-sm text-slate-900 truncate">

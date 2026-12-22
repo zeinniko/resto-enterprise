@@ -2,13 +2,15 @@
 
 namespace App\Services;
 
+use App\Exceptions\TableUnavailableException;
 use Carbon\Carbon;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use RuntimeException;
-use App\Exceptions\TableUnavailableException;
-use Illuminate\Support\Facades\Schema;
+use Throwable;
 
 class OmnichannelPaymentService
 {
@@ -54,8 +56,8 @@ class OmnichannelPaymentService
             if ($order->status === 'PAID') {
                 throw new RuntimeException('Transaksi sudah dibayar sebelumnya (Double Submit dicegah).');
             }
-            if ($order->status === 'CANCELLED') {
-                throw new RuntimeException('Order yang sudah dibatalkan tidak bisa dibayar.');
+            if (in_array($order->status, ['CANCELLED', 'EXPIRED'], true)) {
+                throw new RuntimeException('Order yang sudah dibatalkan atau kedaluwarsa tidak bisa dibayar.');
             }
 
             // 2. Double-guard pada tabel payments
@@ -89,14 +91,18 @@ class OmnichannelPaymentService
 
             $this->finalizeOrderSettlement(
                 order: $order,
+                previousStatus: (string) $order->status,
                 paymentMethod: $method,
                 amountPaid: $effectivePaid,
                 changeGiven: $changeGiven,
                 referenceNumber: $refNumber,
                 userId: $userId,
                 channel: 'POS',
-                releaseTable: true
+                releaseTable: true,
+                isGateway: false
             );
+
+            $this->forgetSnapCache($order->order_number);
 
             return [
                 'order'            => $this->orderService->getOrderDetail($order->id),
@@ -111,23 +117,69 @@ class OmnichannelPaymentService
 
     /**
      * =========================================================================
-     * 2. INISIASI PEMBAYARAN MIDTRANS SNAP (QR TABLE & KIOSK)
+     * 2. INISIASI PEMBAYARAN MIDTRANS SNAP (QR TABLE, KIOSK, & POS)
+     *    - Mendukung idempotency_key (cegah dobel order di jaringan lambat).
      *    - Validasi kepemilikan meja (table_id) pada cabang terkait.
-     *    - Membuat order berstatus PENDING (belum potong stok sebelum dibayar).
-     *    - Menghitung seluruh harga murni di server (anti price-tampering).
-     *    - Meminta Snap Token & Redirect URL dari Midtrans API.
+     *    - Membuat order PENDING (belum potong stok sebelum dibayar).
+     *    - Menyimpan callbacks.finish ke 1 URL Return terpusat + expiry.
      * =========================================================================
      */
     public function initiateMidtransCheckout(array $params): array
     {
-        $channel = strtoupper(trim((string) ($params['channel'] ?? 'QR_TABLE'))); // QR_TABLE | KIOSK
+        $channel = strtoupper(trim((string) ($params['channel'] ?? 'QR_TABLE'))); // QR_TABLE | KIOSK | POS
+        if (!in_array($channel, ['QR_TABLE', 'KIOSK', 'POS'], true)) {
+            $channel = 'QR_TABLE';
+        }
+
         $branchId = (int) $params['branch_id'];
         $orderType = (string) ($params['order_type'] ?? 'DINE_IN');
         $tableId = !empty($params['table_id']) ? (int) $params['table_id'] : null;
         $items = $params['items'] ?? [];
+        $idempotencyKey = !empty($params['idempotency_key'])
+            ? substr(trim((string) $params['idempotency_key']), 0, 100)
+            : null;
+        $holdMinutes = $this->pendingHoldMinutes();
 
         if ($orderType === 'DINE_IN' && !$tableId) {
             throw new RuntimeException('Order DINE_IN wajib memilih nomor meja.');
+        }
+
+        // Cek idempotency agar tap ganda / retry jaringan tidak membuat 2 order
+        $idemCacheKey = $idempotencyKey
+            ? $this->idempotencyCacheKey($branchId, $channel, $idempotencyKey)
+            : null;
+
+        if ($idemCacheKey && ($cached = Cache::get($idemCacheKey))) {
+            $existingOrder = DB::table('orders')->where('id', $cached['order_id'] ?? 0)->first();
+            if ($existingOrder && $existingOrder->status === 'PENDING') {
+                return [
+                    'order'        => $this->orderService->getOrderDetail((int) $existingOrder->id),
+                    'queue_code'   => substr($existingOrder->order_number, -4),
+                    'snap_token'   => $cached['snap_token'] ?? null,
+                    'redirect_url' => $cached['redirect_url'] ?? null,
+                    'client_key'   => config('services.midtrans.client_key'),
+                ];
+            }
+        }
+
+        $hasIdempotencyCol = Schema::hasColumn('orders', 'idempotency_key');
+        if ($idempotencyKey && $hasIdempotencyCol) {
+            $existingOrder = DB::table('orders')
+                ->where('branch_id', $branchId)
+                ->where('idempotency_key', $idempotencyKey)
+                ->orderByDesc('id')
+                ->first();
+
+            if ($existingOrder && $existingOrder->status === 'PENDING') {
+                $snapCached = Cache::get($this->snapCacheKey($existingOrder->order_number));
+                return [
+                    'order'        => $this->orderService->getOrderDetail((int) $existingOrder->id),
+                    'queue_code'   => substr($existingOrder->order_number, -4),
+                    'snap_token'   => $snapCached['token'] ?? null,
+                    'redirect_url' => $snapCached['redirect_url'] ?? null,
+                    'client_key'   => config('services.midtrans.client_key'),
+                ];
+            }
         }
 
         // Pastikan meja benar-benar milik cabang tersebut (mencegah manipulasi ID lintas cabang)
@@ -153,10 +205,15 @@ class OmnichannelPaymentService
             throw new RuntimeException('Terminal kasir cabang sedang tutup. Silakan hubungi staf kami.');
         }
 
-        $userId = $shift->user_id ?? DB::table('users')->value('id');
+        $userId = !empty($params['user_id'])
+            ? (int) $params['user_id']
+            : ($shift->user_id ?? DB::table('users')->value('id'));
+
         $cleanCustomerName = !empty($params['customer_name'])
             ? strip_tags(trim((string) $params['customer_name']))
             : '';
+
+        $hasChannelCol = Schema::hasColumn('orders', 'channel');
 
         // 1. Buat Order PENDING + Validasi ketersediaan stok bahan baku dengan row lock
         $order = DB::transaction(function () use (
@@ -168,9 +225,13 @@ class OmnichannelPaymentService
             $items,
             $params,
             $userId,
-            $cleanCustomerName
+            $cleanCustomerName,
+            $idempotencyKey,
+            $hasChannelCol,
+            $hasIdempotencyCol
         ) {
             $this->orderService->validateItemsStockAvailability($branchId, $items);
+
             // Validasi ketersediaan meja secara atomik khusus untuk KIOSK DINE_IN
             if ($channel === 'KIOSK' && $orderType === 'DINE_IN' && $tableId) {
                 $lockedTable = DB::table('tables')
@@ -193,11 +254,16 @@ class OmnichannelPaymentService
                     );
                 }
             }
+
             $now = Carbon::now();
-            $prefix = $channel === 'KIOSK' ? 'KSK' : 'QR';
+            $prefix = match ($channel) {
+                'KIOSK' => 'KSK',
+                'POS'   => 'POS',
+                default => 'QR',
+            };
             $orderNumber = $prefix . '-' . $now->format('ymd') . '-' . strtoupper(Str::random(5));
 
-            $orderId = DB::table('orders')->insertGetId([
+            $orderInsert = [
                 'branch_id'             => $branchId,
                 'shift_id'              => $shift->id,
                 'table_id'              => $orderType === 'DINE_IN' ? $tableId : null,
@@ -212,7 +278,16 @@ class OmnichannelPaymentService
                 'user_id'               => $userId,
                 'created_at'            => $now,
                 'updated_at'            => $now,
-            ]);
+            ];
+
+            if ($hasChannelCol) {
+                $orderInsert['channel'] = $channel;
+            }
+            if ($hasIdempotencyCol && $idempotencyKey) {
+                $orderInsert['idempotency_key'] = $idempotencyKey;
+            }
+
+            $orderId = DB::table('orders')->insertGetId($orderInsert);
 
             $customerPrefix = $cleanCustomerName !== ''
                 ? "[{$channel}: {$cleanCustomerName}] "
@@ -235,24 +310,150 @@ class OmnichannelPaymentService
         });
 
         if ((float) $order->grand_total <= 0) {
+            $this->handleMidtransFailure($order->order_number, 'invalid_total');
             throw new RuntimeException('Total tagihan order tidak valid untuk diproses ke payment gateway.');
         }
 
-        // 2. Request Snap Token ke Midtrans (jika gagal, batalkan order PENDING agar tidak menggantung)
+        // 2. Request Snap Token ke Midtrans (jika gagal/timeout, batalkan order PENDING agar tidak menggantung)
         try {
             $snapResponse = $this->requestMidtransSnapToken(
                 $order,
                 $cleanCustomerName !== '' ? $cleanCustomerName : null,
-                $channel
+                $channel,
+                $holdMinutes
             );
-        } catch (RuntimeException $e) {
+        } catch (Throwable $e) {
             $this->handleMidtransFailure($order->order_number, 'snap_error');
-            throw $e;
+            if ($e instanceof RuntimeException) {
+                throw $e;
+            }
+            throw new RuntimeException('Gagal terhubung ke Midtrans Snap: ' . $e->getMessage(), 0, $e);
+        }
+
+        // Simpan token sementara agar "Lanjutkan Pembayaran" bisa membuka ulang token yang sama
+        $expiresAt = Carbon::now()->addMinutes($holdMinutes);
+        Cache::put($this->snapCacheKey($order->order_number), [
+            'token'        => $snapResponse['token'],
+            'redirect_url' => $snapResponse['redirect_url'],
+        ], $expiresAt);
+
+        if ($idemCacheKey) {
+            Cache::put($idemCacheKey, [
+                'order_id'     => $order->id,
+                'snap_token'   => $snapResponse['token'],
+                'redirect_url' => $snapResponse['redirect_url'],
+            ], $expiresAt);
         }
 
         return [
             'order'        => $order,
             'queue_code'   => substr($order->order_number, -4),
+            'snap_token'   => $snapResponse['token'],
+            'redirect_url' => $snapResponse['redirect_url'],
+            'client_key'   => config('services.midtrans.client_key'),
+        ];
+    }
+
+    /**
+     * =========================================================================
+     * 2B. LANJUTKAN PEMBAYARAN MIDTRANS (ORDER PENDING / OPEN BILL)
+     *     Dipanggil oleh POST /api/payments/midtrans/order/{orderNumber}
+     * =========================================================================
+     */
+    public function resumeMidtransCheckout(string $orderNumber): array
+    {
+        $order = DB::table('orders')->where('order_number', $orderNumber)->first();
+        if (!$order) {
+            throw new RuntimeException('Order tidak ditemukan.');
+        }
+
+        if ($order->status === 'PAID') {
+            return [
+                'already_paid' => true,
+                'status'       => 'PAID',
+                'order'        => $this->orderService->getOrderDetail((int) $order->id),
+                'client_key'   => config('services.midtrans.client_key'),
+            ];
+        }
+
+        $resumableStatuses = ['PENDING', 'OPEN', 'IN_KITCHEN', 'READY', 'SERVED', 'BILL_PRINTED'];
+        if (!in_array($order->status, $resumableStatuses, true)) {
+            throw new RuntimeException("Order berstatus {$order->status} dan tidak dapat dilanjutkan ke pembayaran online.");
+        }
+
+        $holdMinutes = $this->pendingHoldMinutes();
+
+        // Untuk order PENDING, cek dulu status asli di Midtrans barangkali baru saja lunas
+        if ($order->status === 'PENDING') {
+            try {
+                $sync = $this->syncMidtransTransactionStatus($orderNumber);
+                if (($sync['status'] ?? '') === 'PAID') {
+                    return [
+                        'already_paid' => true,
+                        'status'       => 'PAID',
+                        'order'        => $sync['order'],
+                        'client_key'   => config('services.midtrans.client_key'),
+                    ];
+                }
+            } catch (Throwable) {
+                // Abaikan gagal koneksi status check, lanjut cek token cache
+            }
+
+            $fresh = DB::table('orders')->where('id', $order->id)->first();
+            if (!$fresh || $fresh->status !== 'PENDING') {
+                throw new RuntimeException('Status pesanan telah berubah. Silakan muat ulang halaman.');
+            }
+
+            if (Carbon::parse($fresh->created_at)->addMinutes($holdMinutes)->isPast()) {
+                $this->handleMidtransFailure($orderNumber, 'expire');
+                throw new RuntimeException('Batas waktu pembayaran telah berakhir. Silakan buat pesanan baru.');
+            }
+            $order = $fresh;
+        }
+
+        // Gunakan kembali token Snap yang masih aktif (Midtrans melarang order_id duplikat)
+        $cached = Cache::get($this->snapCacheKey($order->order_number));
+        if (!empty($cached['token'])) {
+            return [
+                'already_paid' => false,
+                'status'       => $order->status,
+                'order'        => $this->orderService->getOrderDetail((int) $order->id),
+                'snap_token'   => $cached['token'],
+                'redirect_url' => $cached['redirect_url'] ?? null,
+                'client_key'   => config('services.midtrans.client_key'),
+            ];
+        }
+
+        if ((float) $order->grand_total <= 0) {
+            throw new RuntimeException('Total tagihan order tidak valid.');
+        }
+
+        $channel = $this->resolveOrderChannel($order);
+        $detail = $this->orderService->getOrderDetail((int) $order->id);
+
+        try {
+            $snapResponse = $this->requestMidtransSnapToken($detail, null, $channel, $holdMinutes);
+        } catch (Throwable $e) {
+            $msg = $e->getMessage();
+            if (str_contains(strtolower($msg), 'already been taken') || str_contains(strtolower($msg), 'sudah digunakan')) {
+                throw new RuntimeException(
+                    'Sesi pembayaran sebelumnya untuk pesanan ini sudah aktif/berakhir di Midtrans. Silakan batalkan dan buat pesanan baru atau bayar di kasir.'
+                );
+            }
+            throw $e instanceof RuntimeException
+                ? $e
+                : new RuntimeException('Gagal membuka ulang pembayaran Midtrans: ' . $msg, 0, $e);
+        }
+
+        Cache::put($this->snapCacheKey($order->order_number), [
+            'token'        => $snapResponse['token'],
+            'redirect_url' => $snapResponse['redirect_url'],
+        ], Carbon::now()->addMinutes($holdMinutes));
+
+        return [
+            'already_paid' => false,
+            'status'       => $order->status,
+            'order'        => $detail,
             'snap_token'   => $snapResponse['token'],
             'redirect_url' => $snapResponse['redirect_url'],
             'client_key'   => config('services.midtrans.client_key'),
@@ -269,25 +470,87 @@ class OmnichannelPaymentService
      */
     public function handleMidtransWebhook(array $payload): array
     {
+        return $this->applyMidtransStatus($payload, verifySignature: true);
+    }
+
+    /**
+     * =========================================================================
+     * 4. CEK STATUS TRANSAKSI LANGSUNG KE MIDTRANS API (FALLBACK / RETURN URL)
+     *    Memverifikasi server-to-server via Basic Auth ke endpoint /status.
+     * =========================================================================
+     */
+    public function syncMidtransTransactionStatus(string $orderNumber): array
+    {
+        $order = DB::table('orders')->where('order_number', $orderNumber)->first();
+        if (!$order) {
+            throw new RuntimeException('Order tidak ditemukan.');
+        }
+
+        if (in_array($order->status, ['PAID', 'CANCELLED', 'EXPIRED'], true)) {
+            return [
+                'order'  => $this->orderService->getOrderDetail((int) $order->id),
+                'status' => $order->status,
+            ];
+        }
+
+        $serverKey = (string) config('services.midtrans.server_key');
+        $apiUrl = rtrim((string) config('services.midtrans.api_url'), '/');
+
+        if ($serverKey === '' || $apiUrl === '') {
+            throw new RuntimeException('Konfigurasi Midtrans (server_key / api_url) belum lengkap.');
+        }
+
+        $response = Http::withBasicAuth($serverKey, '')
+            ->acceptJson()
+            ->timeout(15)
+            ->get("{$apiUrl}/{$orderNumber}/status");
+
+        if ($response->successful()) {
+            $data = $response->json();
+            if (!empty($data['transaction_status'])) {
+                $this->applyMidtransStatus($data, verifySignature: false);
+            }
+        }
+
+        $freshOrder = $this->orderService->getOrderDetail((int) $order->id);
+
+        return [
+            'order'  => $freshOrder,
+            'status' => $freshOrder->status,
+        ];
+    }
+
+    /**
+     * Proses pembaruan status dari webhook publik maupun status API Midtrans.
+     */
+    private function applyMidtransStatus(array $payload, bool $verifySignature): array
+    {
         $orderNumber = (string) ($payload['order_id'] ?? '');
         $statusCode = (string) ($payload['status_code'] ?? '');
         $grossAmount = (string) ($payload['gross_amount'] ?? '');
         $signatureKey = (string) ($payload['signature_key'] ?? '');
-        $transactionStatus = (string) ($payload['transaction_status'] ?? '');
-        $fraudStatus = (string) ($payload['fraud_status'] ?? 'accept');
+        $transactionStatus = strtolower((string) ($payload['transaction_status'] ?? ''));
+        $fraudStatus = strtolower((string) ($payload['fraud_status'] ?? 'accept'));
         $paymentType = (string) ($payload['payment_type'] ?? 'qris');
         $midtransTrxId = strip_tags(trim((string) ($payload['transaction_id'] ?? $orderNumber)));
 
-        if ($orderNumber === '' || $signatureKey === '') {
-            throw new RuntimeException('Payload notifikasi Midtrans tidak lengkap.');
+        if ($orderNumber === '') {
+            throw new RuntimeException('Payload notifikasi Midtrans tidak lengkap (order_id kosong).');
         }
 
-        // Verifikasi keaslian signature SHA-512 Midtrans
-        $serverKey = (string) config('services.midtrans.server_key');
-        $expectedSignature = hash('sha512', $orderNumber . $statusCode . $grossAmount . $serverKey);
+        if ($verifySignature) {
+            $serverKey = (string) config('services.midtrans.server_key');
+            if ($serverKey === '') {
+                throw new RuntimeException('MIDTRANS_SERVER_KEY belum dikonfigurasi di .env.');
+            }
+            if ($signatureKey === '') {
+                throw new RuntimeException('Payload notifikasi Midtrans tidak lengkap (signature_key kosong).');
+            }
 
-        if (!hash_equals($expectedSignature, $signatureKey)) {
-            throw new RuntimeException('Signature Midtrans tidak valid.');
+            $expectedSignature = hash('sha512', $orderNumber . $statusCode . $grossAmount . $serverKey);
+            if (!hash_equals($expectedSignature, $signatureKey)) {
+                throw new RuntimeException('Signature Midtrans tidak valid.');
+            }
         }
 
         $order = DB::table('orders')->where('order_number', $orderNumber)->first();
@@ -295,8 +558,8 @@ class OmnichannelPaymentService
             throw new RuntimeException("Order {$orderNumber} tidak ditemukan.");
         }
 
-        // Idempotency guard: abaikan jika order sudah PAID atau CANCELLED
-        if (in_array($order->status, ['PAID', 'CANCELLED'], true)) {
+        // Idempotency guard: abaikan jika order sudah final
+        if (in_array($order->status, ['PAID', 'CANCELLED', 'EXPIRED'], true)) {
             return [
                 'order_number' => $order->order_number,
                 'status'       => $order->status,
@@ -310,23 +573,23 @@ class OmnichannelPaymentService
         $isFailed = in_array($transactionStatus, ['deny', 'cancel', 'expire', 'failure'], true);
 
         if ($isSettled) {
-            DB::transaction(function () use ($order, $grossAmount, $paymentType, $midtransTrxId) {
+            $settledStatus = DB::transaction(function () use ($order, $grossAmount, $paymentType, $midtransTrxId) {
                 $lockedOrder = DB::table('orders')->where('id', $order->id)->lockForUpdate()->first();
-                if (!$lockedOrder || $lockedOrder->status === 'PAID') {
-                    return;
+                if (!$lockedOrder || in_array($lockedOrder->status, ['PAID', 'CANCELLED', 'EXPIRED'], true)) {
+                    return $lockedOrder->status ?? 'CANCELLED';
                 }
 
                 if (DB::table('payments')->where('order_id', $lockedOrder->id)->exists()) {
-                    return;
+                    return 'PAID';
                 }
 
-                // Pastikan nominal yang dibayar di Midtrans sama persis dengan grand_total order
-                if (abs((float) $grossAmount - (float) $lockedOrder->grand_total) > 1.0) {
+                if (!is_numeric($grossAmount) || abs((float) $grossAmount - (float) $lockedOrder->grand_total) > 1.0) {
                     throw new RuntimeException('Nominal gross_amount Midtrans tidak sesuai dengan tagihan order.');
                 }
 
+                $previousStatus = (string) $lockedOrder->status;
                 $mappedMethod = $this->mapMidtransPaymentTypeToEnum($paymentType);
-                $channel = str_starts_with($lockedOrder->order_number, 'KSK-') ? 'KIOSK' : 'QR_TABLE';
+                $channel = $this->resolveOrderChannel($lockedOrder);
 
                 if ($lockedOrder->order_type === 'DINE_IN' && !empty($lockedOrder->table_id)) {
                     DB::table('tables')->where('id', $lockedOrder->table_id)->update([
@@ -337,29 +600,37 @@ class OmnichannelPaymentService
 
                 $this->finalizeOrderSettlement(
                     order: $lockedOrder,
+                    previousStatus: $previousStatus,
                     paymentMethod: $mappedMethod,
                     amountPaid: (float) $lockedOrder->grand_total,
                     changeGiven: 0.0,
                     referenceNumber: $midtransTrxId,
                     userId: $lockedOrder->user_id,
                     channel: $channel,
-                    releaseTable: false // Meja baru ditempati pelanggan untuk makan
+                    releaseTable: false, // Meja baru ditempati pelanggan untuk makan
+                    isGateway: true
                 );
+
+                return 'PAID';
             });
+
+            $this->forgetSnapCache($order->order_number);
 
             return [
                 'order_number' => $order->order_number,
-                'status'       => 'PAID',
-                'message'      => 'Pembayaran Midtrans terkonfirmasi, order masuk KDS & stok FEFO terpotong.',
+                'status'       => $settledStatus,
+                'message'      => $settledStatus === 'PAID'
+                    ? 'Pembayaran Midtrans terkonfirmasi, order masuk KDS & stok FEFO terpotong.'
+                    : "Order berada pada status {$settledStatus} dan tidak diubah.",
             ];
         }
 
         if ($isFailed) {
             $result = $this->handleMidtransFailure($order->order_number, $transactionStatus);
-        
+
             return [
                 'order_number' => $order->order_number,
-                'status'       => $result['status'] ?? 'CANCELLED',
+                'status'       => $result['status'] ?? $order->status,
                 'message'      => "Transaksi Midtrans dibatalkan/kedaluwarsa ({$transactionStatus}).",
             ];
         }
@@ -373,50 +644,7 @@ class OmnichannelPaymentService
 
     /**
      * =========================================================================
-     * 4. CEK STATUS TRANSAKSI LANGSUNG KE MIDTRANS API (FALLBACK POLLING KIOSK/QR)
-     *    Berguna saat testing di localhost atau tombol "Cek Status Bayar".
-     * =========================================================================
-     */
-    public function syncMidtransTransactionStatus(string $orderNumber): array
-    {
-        $order = DB::table('orders')->where('order_number', $orderNumber)->first();
-        if (!$order) {
-            throw new RuntimeException('Order tidak ditemukan.');
-        }
-
-        if ($order->status === 'PAID') {
-            return [
-                'order'  => $this->orderService->getOrderDetail($order->id),
-                'status' => 'PAID',
-            ];
-        }
-
-        $serverKey = (string) config('services.midtrans.server_key');
-        $apiUrl = rtrim((string) config('services.midtrans.api_url'), '/');
-
-        $response = Http::withBasicAuth($serverKey, '')
-            ->acceptJson()
-            ->timeout(15)
-            ->get("{$apiUrl}/{$orderNumber}/status");
-
-        if ($response->successful()) {
-            $data = $response->json();
-            if (!empty($data['transaction_status'])) {
-                $this->handleMidtransWebhook($data);
-            }
-        }
-
-        $freshOrder = $this->orderService->getOrderDetail($order->id);
-
-        return [
-            'order'  => $freshOrder,
-            'status' => $freshOrder->status,
-        ];
-    }
-
-    /**
-     * =========================================================================
-     * 5. INTI SETTLEMENT TERPUSAT (POS CASH, POS EDC, MIDTRANS QR/KIOSK)
+     * 5. INTI SETTLEMENT TERPUSAT (POS CASH, POS EDC, MIDTRANS QR/KIOSK/POS)
      *    - Update status orders -> PAID
      *    - Insert ke payments (amount_paid, change_given, reference_number, paid_at)
      *    - Potong stok bahan baku FEFO (OmnichannelOrderService::deductInventoryFefoForOrder)
@@ -426,13 +654,15 @@ class OmnichannelPaymentService
      */
     private function finalizeOrderSettlement(
         object $order,
+        string $previousStatus,
         string $paymentMethod,
         float $amountPaid,
         float $changeGiven,
         string $referenceNumber,
         ?int $userId,
         string $channel,
-        bool $releaseTable
+        bool $releaseTable,
+        bool $isGateway = false
     ): void {
         $now = Carbon::now();
         $grandTotal = (float) $order->grand_total;
@@ -457,8 +687,8 @@ class OmnichannelPaymentService
                     'kitchen_status' => 'SERVED',
                     'updated_at'     => $now,
                 ]);
-        } else {
-            // QR_TABLE & KIOSK: pastikan item aktif siap masak di KDS begitu status PAID masuk
+        } elseif ($previousStatus === 'PENDING') {
+            // Order pay-first (QR_TABLE, KIOSK, atau POS Midtrans baru): pastikan siap masak di KDS
             DB::table('order_items')
                 ->where('order_id', $order->id)
                 ->where('is_voided', false)
@@ -494,12 +724,14 @@ class OmnichannelPaymentService
         // 4. Catat Piutang (accounts_receivables) untuk EDC, Midtrans, & Aggregator
         $nonCashMethods = ['DEBIT_CARD', 'CREDIT_CARD', 'QRIS', 'GOFOOD', 'GRABFOOD', 'SHOPEEFOOD'];
         if (in_array($paymentMethod, $nonCashMethods, true)) {
-            $partnerLabel = match ($channel) {
-                'POS'      => "EDC {$paymentMethod}",
-                'QR_TABLE' => "MIDTRANS {$paymentMethod} (QR TABLE)",
-                'KIOSK'    => "MIDTRANS {$paymentMethod} (KIOSK)",
-                default    => $paymentMethod,
-            };
+            $partnerLabel = $isGateway
+                ? match ($channel) {
+                    'QR_TABLE' => "MIDTRANS {$paymentMethod} (QR TABLE)",
+                    'KIOSK'    => "MIDTRANS {$paymentMethod} (KIOSK)",
+                    'POS'      => "MIDTRANS {$paymentMethod} (POS)",
+                    default    => "MIDTRANS {$paymentMethod}",
+                }
+                : ($channel === 'POS' ? "EDC {$paymentMethod}" : $paymentMethod);
 
             DB::table('accounts_receivables')->insert([
                 'branch_id'       => $order->branch_id,
@@ -519,14 +751,23 @@ class OmnichannelPaymentService
 
     /**
      * Request Snap Token ke Midtrans Snap API
+     * - Mengarahkan semua redirect (finish) ke 1 URL Return terpusat
+     * - Menyamakan masa kedaluwarsa Snap dengan pending_stock_hold_minutes
      */
-    private function requestMidtransSnapToken(object $order, ?string $customerName, string $channel): array
-    {
+    private function requestMidtransSnapToken(
+        object $order,
+        ?string $customerName,
+        string $channel,
+        int $holdMinutes
+    ): array {
         $serverKey = (string) config('services.midtrans.server_key');
         $snapUrl = (string) config('services.midtrans.snap_url');
 
         if ($serverKey === '') {
             throw new RuntimeException('MIDTRANS_SERVER_KEY belum dikonfigurasi di .env.');
+        }
+        if ($snapUrl === '') {
+            throw new RuntimeException('MIDTRANS_SNAP_URL belum dikonfigurasi di config/services.php.');
         }
 
         $grossAmount = (int) round((float) $order->grand_total);
@@ -539,6 +780,13 @@ class OmnichannelPaymentService
             ],
             'customer_details' => [
                 'first_name' => $safeCustomerName,
+            ],
+            'callbacks' => [
+                'finish' => route('payments.midtrans.return'),
+            ],
+            'expiry' => [
+                'unit'     => 'minute',
+                'duration' => max(1, $holdMinutes),
             ],
             'custom_field1' => $channel,
             'custom_field2' => "BRANCH-{$order->branch_id}",
@@ -554,8 +802,13 @@ class OmnichannelPaymentService
             throw new RuntimeException("Midtrans Error: {$errorMsg}");
         }
 
+        $token = (string) $response->json('token', '');
+        if ($token === '') {
+            throw new RuntimeException('Midtrans tidak mengembalikan Snap Token.');
+        }
+
         return [
-            'token'        => $response->json('token'),
+            'token'        => $token,
             'redirect_url' => $response->json('redirect_url'),
         ];
     }
@@ -648,100 +901,150 @@ class OmnichannelPaymentService
     }
 
     /**
- * Tangani webhook/sync Midtrans saat pembayaran gagal, dibatalkan, atau kadaluarsa.
- * - Tidak menyentuh stok (karena stok memang baru dipotong saat PAID).
- * - Mengubah status order menjadi CANCELLED (atau EXPIRED jika enum mendukung)
- *   dan order_items menjadi VOID agar tidak muncul di KDS maupun laporan omzet.
- * - Melepas meja ke AVAILABLE hanya jika order ini bukan bagian dari meja yang
- *   sedang ditempati order aktif lain.
- */
-public function handleMidtransFailure(string $orderNumber, string $midtransStatus, ?string $rawPayload = null): array
-{
-    $now = now();
+     * Tangani webhook/sync/cancel saat pembayaran gagal, dibatalkan, atau kedaluwarsa.
+     * - Tidak menyentuh stok (stok memang baru dipotong saat PAID).
+     * - Mengubah status order PENDING menjadi CANCELLED & item menjadi VOID.
+     * - Melepas meja ke AVAILABLE hanya jika meja berstatus OCCUPIED dan tidak
+     *   memiliki order aktif / PENDING belum kedaluwarsa / PAID 15 menit terakhir.
+     */
+    public function handleMidtransFailure(string $orderNumber, string $midtransStatus, ?string $rawPayload = null): array
+    {
+        $now = now();
+        $pendingCutoff = Carbon::now()->subMinutes($this->pendingHoldMinutes());
 
-    return DB::transaction(function () use ($orderNumber, $midtransStatus, $rawPayload, $now) {
-        $order = DB::table('orders')
-            ->where('order_number', $orderNumber)
-            ->lockForUpdate()
-            ->first();
+        $result = DB::transaction(function () use ($orderNumber, $midtransStatus, $now, $pendingCutoff) {
+            $order = DB::table('orders')
+                ->where('order_number', $orderNumber)
+                ->lockForUpdate()
+                ->first();
 
-        if (!$order) {
-            return ['handled' => false, 'reason' => 'Order tidak ditemukan.'];
-        }
+            if (!$order) {
+                return ['handled' => false, 'reason' => 'Order tidak ditemukan.'];
+            }
 
-        // Idempotent: jika sudah PAID atau sudah pernah dibatalkan, jangan timpa
-        if (in_array($order->status, ['PAID', 'CANCELLED', 'EXPIRED'], true)) {
-            return [
-                'handled' => true,
-                'status'  => $order->status,
-                'skipped' => true,
-            ];
-        }
+            // Idempotent: jika sudah PAID atau sudah pernah dibatalkan, jangan timpa
+            if (in_array($order->status, ['PAID', 'CANCELLED', 'EXPIRED'], true)) {
+                return [
+                    'handled' => true,
+                    'status'  => $order->status,
+                    'skipped' => true,
+                ];
+            }
 
-        // Hanya order PENDING yang boleh otomatis dibatalkan oleh webhook expire/cancel/deny
-        if ($order->status !== 'PENDING') {
-            return [
-                'handled' => false,
-                'reason'  => "Order berada pada status {$order->status}, tidak diubah otomatis.",
-            ];
-        }
+            // Hanya order PENDING yang boleh otomatis dibatalkan oleh webhook expire/cancel/deny
+            if ($order->status !== 'PENDING') {
+                return [
+                    'handled' => false,
+                    'reason'  => "Order berada pada status {$order->status}, tidak diubah otomatis.",
+                ];
+            }
 
-        // Gunakan CANCELLED agar aman dengan enum status orders standar
-        // (ganti ke 'EXPIRED' jika kolom orders.status kamu sudah memiliki nilai EXPIRED)
-        $targetStatus = 'CANCELLED';
+            $targetStatus = 'CANCELLED';
 
-        DB::table('orders')
-            ->where('id', $order->id)
-            ->update([
-                'status'     => $targetStatus,
-                'updated_at' => $now,
-            ]);
-
-        // Tandai seluruh item sebagai VOID agar bersih dari KDS & laporan penjualan
-        DB::table('order_items')
-            ->where('order_id', $order->id)
-            ->where('kitchen_status', '!=', 'VOID')
-            ->update([
-                'kitchen_status' => 'VOID',
-                'updated_at'     => $now,
-            ]);
-
-        // Jika ada catatan transaksi pembayaran pending di tabel payments, perbarui statusnya
-        if (Schema::hasTable('payments')) {
-            DB::table('payments')
-                ->where('order_id', $order->id)
-                ->whereIn('status', ['PENDING', 'UNPAID'])
+            DB::table('orders')
+                ->where('id', $order->id)
                 ->update([
-                    'status'     => strtoupper($midtransStatus), // EXPIRE / CANCEL / DENY
+                    'status'     => $targetStatus,
                     'updated_at' => $now,
                 ]);
-        }
 
-        // Lepas kunci meja jika tidak ada order aktif lain di meja tersebut
-        if (!empty($order->table_id)) {
-            $hasOtherActiveOrder = DB::table('orders')
-                ->where('table_id', $order->table_id)
-                ->where('id', '!=', $order->id)
-                ->whereIn('status', ['IN_KITCHEN', 'SERVED', 'PENDING'])
-                ->exists();
+            // Tandai seluruh item sebagai VOID agar bersih dari KDS & laporan penjualan
+            DB::table('order_items')
+                ->where('order_id', $order->id)
+                ->where('kitchen_status', '!=', 'VOID')
+                ->update([
+                    'kitchen_status' => 'VOID',
+                    'updated_at'     => $now,
+                ]);
 
-            if (!$hasOtherActiveOrder) {
-                DB::table('tables')
-                    ->where('id', $order->table_id)
-                    ->where('status', '!=', 'AVAILABLE')
+            // Guard hasColumn agar tidak error Unknown column 'status' pada skema payments tanpa kolom status
+            if (Schema::hasTable('payments') && Schema::hasColumn('payments', 'status')) {
+                DB::table('payments')
+                    ->where('order_id', $order->id)
+                    ->whereIn('status', ['PENDING', 'UNPAID'])
                     ->update([
-                        'status'     => 'AVAILABLE',
+                        'status'     => strtoupper($midtransStatus), // EXPIRE / CANCEL / DENY
                         'updated_at' => $now,
                     ]);
             }
+
+            // Lepas kunci meja hanya jika status saat ini OCCUPIED & tidak ada order lain yang masih aktif
+            if (!empty($order->table_id)) {
+                $hasOtherActiveOrder = DB::table('orders')
+                    ->where('table_id', $order->table_id)
+                    ->where('id', '!=', $order->id)
+                    ->where(function ($q) use ($pendingCutoff, $now) {
+                        $q->whereIn('status', ['OPEN', 'IN_KITCHEN', 'READY', 'SERVED', 'BILL_PRINTED', 'PARTIAL_PAID'])
+                            ->orWhere(function ($qPending) use ($pendingCutoff) {
+                                $qPending->where('status', 'PENDING')
+                                    ->where('created_at', '>=', $pendingCutoff);
+                            })
+                            ->orWhere(function ($qPaid) use ($now) {
+                                $qPaid->where('status', 'PAID')
+                                    ->where('updated_at', '>=', $now->copy()->subMinutes(15));
+                            });
+                    })
+                    ->exists();
+
+                if (!$hasOtherActiveOrder) {
+                    DB::table('tables')
+                        ->where('id', $order->table_id)
+                        ->where('status', 'OCCUPIED')
+                        ->update([
+                            'status'     => 'AVAILABLE',
+                            'updated_at' => $now,
+                        ]);
+                }
+            }
+
+            return [
+                'handled'         => true,
+                'order_number'    => $order->order_number,
+                'status'          => $targetStatus,
+                'midtrans_status' => $midtransStatus,
+            ];
+        });
+
+        $this->forgetSnapCache($orderNumber);
+
+        return $result;
+    }
+
+    // =========================================================================
+    // INTERNAL HELPERS
+    // =========================================================================
+    private function resolveOrderChannel(object $order): string
+    {
+        $channel = strtoupper(trim((string) ($order->channel ?? '')));
+        if ($channel !== '') {
+            return $channel;
         }
 
-        return [
-            'handled'         => true,
-            'order_number'    => $order->order_number,
-            'status'          => $targetStatus,
-            'midtrans_status' => $midtransStatus,
-        ];
-    });
-}
+        $orderNumber = (string) ($order->order_number ?? '');
+        return match (true) {
+            str_starts_with($orderNumber, 'KSK-') => 'KIOSK',
+            str_starts_with($orderNumber, 'QR-')  => 'QR_TABLE',
+            default                               => 'POS',
+        };
+    }
+
+    private function pendingHoldMinutes(): int
+    {
+        return max(1, (int) config('pos.pending_stock_hold_minutes', 15));
+    }
+
+    private function snapCacheKey(string $orderNumber): string
+    {
+        return "midtrans_snap:{$orderNumber}";
+    }
+
+    private function idempotencyCacheKey(int $branchId, string $channel, string $key): string
+    {
+        return "midtrans_idem:{$branchId}:{$channel}:" . hash('sha256', $key);
+    }
+
+    private function forgetSnapCache(string $orderNumber): void
+    {
+        Cache::forget($this->snapCacheKey($orderNumber));
+    }
 }

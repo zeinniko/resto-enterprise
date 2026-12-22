@@ -3,29 +3,35 @@
 use App\Http\Controllers\Api\KdsController;
 use App\Http\Controllers\Api\KioskController;
 use App\Http\Controllers\Api\PosController;
+use App\Http\Controllers\Api\QrOrderController;
 use App\Http\Controllers\Api\QueueDisplayController;
 use App\Services\OmnichannelPaymentService;
-use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Route;
 use App\Services\ReceiptService;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use App\Http\Controllers\Api\QrOrderController;
+use Illuminate\Support\Facades\Route;
 
+// =========================================================================
+// 0. QR TABLE SELF-ORDERING (Publik untuk tamu)
+// =========================================================================
 Route::prefix('qr-order')->group(function () {
     Route::get('/tables/{tableIdentifier}/catalog', [QrOrderController::class, 'catalog']);
     Route::get('/tables/{tableIdentifier}/active-order', [QrOrderController::class, 'activeOrder']);
-    Route::post('/tables/{tableIdentifier}/status', [QrOrderController::class, 'updateTableStatus']);
     Route::post('/submit', [QrOrderController::class, 'submitOrder']);
     Route::post('/orders/{orderNumber}/cancel', [QrOrderController::class, 'cancelPendingOrder']);
     Route::get('/orders/{orderNumber}/receipt', [QrOrderController::class, 'receipt']);
 });
 
+// Quick-action scan QR khusus karyawan login
+Route::middleware(['auth:sanctum', 'role:table_staff'])
+    ->post('/qr-order/tables/{tableIdentifier}/status', [QrOrderController::class, 'updateTableStatus']);
+
 // =========================================================================
-// 1. PLATFORM KASIR POS (Terproteksi Session Web / Sanctum Token)
+// 1. PLATFORM KASIR POS (Terproteksi Session Web / Sanctum Token + Role POS)
 // =========================================================================
 Route::post('/pos/pin-login', [PosController::class, 'pinLogin']);
 
-Route::middleware('auth:sanctum')->prefix('pos')->group(function () {
+Route::middleware(['auth:sanctum', 'role:pos'])->prefix('pos')->group(function () {
     Route::post('/verify-supervisor', [PosController::class, 'verifySupervisor']);
     Route::get('/bootstrap', [PosController::class, 'bootstrap']);
     Route::get('/menu-catalog', [PosController::class, 'menuCatalog']);
@@ -79,9 +85,7 @@ Route::prefix('kds')->group(function () {
     Route::post('/orders/{order}/bump', [KdsController::class, 'bumpOrder']);
     Route::post('/order-items/{orderItem}/recall', [KdsController::class, 'recallItem']);
     Route::get('/orders/{order}/ticket', [KdsController::class, 'kitchenTicket']);
-
 });
-Route::get('/pos/orders/{order}/reprint-receipt', [PosController::class, 'reprintReceipt']);
 
 // =========================================================================
 // 4. PLATFORM MONITOR ANTREAN / QUEUE DISPLAY (TV Area Tunggu & Counter)
@@ -93,7 +97,9 @@ Route::prefix('queue')->group(function () {
     Route::post('/orders/{order}/recall', [QueueDisplayController::class, 'recall']);
 });
 
-
+// =========================================================================
+// 5. MIDTRANS PAYMENTS & E-RECEIPT
+// =========================================================================
 Route::post('/payments/midtrans/webhook', function (Request $request, OmnichannelPaymentService $paymentService) {
     try {
         $result = $paymentService->handleMidtransWebhook($request->all());
@@ -112,6 +118,14 @@ Route::post('/payments/midtrans/{orderNumber}/sync', function (string $orderNumb
     }
 });
 
+Route::post('/payments/midtrans/order/{orderNumber}', function (string $orderNumber, OmnichannelPaymentService $paymentService) {
+    try {
+        $result = $paymentService->resumeMidtransCheckout($orderNumber);
+        return response()->json(['success' => true, 'data' => $result]);
+    } catch (\RuntimeException $e) {
+        return response()->json(['success' => false, 'message' => $e->getMessage()], 422);
+    }
+});
 
 Route::get('/payments/receipt/{orderNumber}', function (string $orderNumber, ReceiptService $receiptService) {
     $order = DB::table('orders')->where('order_number', $orderNumber)->first();
