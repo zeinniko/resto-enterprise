@@ -4,13 +4,17 @@ namespace App\Http\Controllers\Api;
 
 use App\Exceptions\OutOfStockException;
 use App\Http\Controllers\Controller;
+use App\Models\PosAuditLog;
+use App\Models\User;
 use App\Services\OmnichannelOrderService;
 use App\Services\OmnichannelPaymentService;
 use App\Services\ReceiptService;
+use Carbon\Carbon;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use RuntimeException;
 
 class QrOrderController extends Controller
@@ -19,18 +23,37 @@ class QrOrderController extends Controller
         private readonly OmnichannelOrderService $orderService
     ) {}
 
-/**
+    /**
+     * Katalog menu, paket combo, recipe_needs & stok bahan baku real-time untuk QR Table.
+     */
+    public function catalog(Request $request, string $tableIdentifier): JsonResponse
+    {
+        $branchIdParam = $request->filled('branch_id') ? (int) $request->input('branch_id') : null;
+        $table = $this->resolveTable($tableIdentifier, $branchIdParam);
+
+        if (!$table) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Meja tidak ditemukan.',
+            ], 404);
+        }
+
+        return response()->json([
+            'success' => true,
+            'data'    => $this->orderService->getCatalogForBranch((int) $table->branch_id),
+        ]);
+    }
+
+    /**
      * Ambil status pesanan & tagihan aktif meja secara real-time (JSON)
      * - Jika meja sudah AVAILABLE, sesi dianggap bersih (return null).
-     * - Order PAID hanya tampil 15 menit terakhir jika meja masih OCCUPIED.
+     * - Order PENDING dibatasi masa hold pembayaran (pending_stock_hold_minutes).
+     * - Order PAID tampil selama 15 menit terakhir jika meja masih OCCUPIED.
      */
-    public function activeOrder(string $tableIdentifier): JsonResponse
+    public function activeOrder(Request $request, string $tableIdentifier): JsonResponse
     {
-        $table = DB::table('tables')
-            ->where('barcode_code', $tableIdentifier)
-            ->orWhere('id', $tableIdentifier)
-            ->orWhere('number', $tableIdentifier)
-            ->first();
+        $branchIdParam = $request->filled('branch_id') ? (int) $request->input('branch_id') : null;
+        $table = $this->resolveTable($tableIdentifier, $branchIdParam);
 
         if (!$table) {
             return response()->json([
@@ -47,14 +70,19 @@ class QrOrderController extends Controller
             ]);
         }
 
-        $floor = DB::table('floors')->where('id', $table->floor_id)->first();
-        $branchId = (int) ($floor->branch_id ?? 0);
+        $branchId = (int) $table->branch_id;
+        $holdMinutes = max(1, (int) config('pos.pending_stock_hold_minutes', 15));
+        $pendingCutoff = Carbon::now()->subMinutes($holdMinutes);
 
         $orderRow = DB::table('orders')
             ->where('branch_id', $branchId)
             ->where('table_id', $table->id)
-            ->where(function ($q) use ($table) {
-                $q->whereIn('status', ['PENDING', 'IN_KITCHEN', 'SERVED']);
+            ->where(function ($q) use ($table, $pendingCutoff) {
+                $q->where(function ($qPending) use ($pendingCutoff) {
+                    $qPending->where('status', 'PENDING')
+                        ->where('created_at', '>=', $pendingCutoff);
+                })
+                ->orWhereIn('status', ['OPEN', 'IN_KITCHEN', 'READY', 'SERVED', 'BILL_PRINTED', 'PARTIAL_PAID']);
 
                 if ($table->status === 'OCCUPIED') {
                     $q->orWhere(function ($qPaid) {
@@ -73,7 +101,24 @@ class QrOrderController extends Controller
             ]);
         }
 
-        $detail = $this->orderService->getOrderDetail($orderRow->id);
+        $detail = $this->orderService->getOrderDetail((int) $orderRow->id);
+
+        // Sembunyikan item soft-void dari tampilan pelanggan
+        $activeItems = collect($detail->items ?? [])
+            ->filter(fn ($item) => empty($item->is_voided) && !in_array($item->kitchen_status ?? '', ['VOID', 'VOIDED'], true))
+            ->values();
+
+        $paymentMethod = null;
+        if ($detail->status === 'PAID' && Schema::hasTable('payments')) {
+            $paymentMethod = DB::table('payments')
+                ->where('order_id', $detail->id)
+                ->latest('id')
+                ->value('payment_method');
+        }
+
+        $holdExpiresAt = $detail->status === 'PENDING' && !empty($detail->created_at)
+            ? Carbon::parse($detail->created_at)->addMinutes($holdMinutes)->toIso8601String()
+            : null;
 
         return response()->json([
             'success' => true,
@@ -82,11 +127,14 @@ class QrOrderController extends Controller
                 'order_number'          => $detail->order_number,
                 'queue_code'            => substr($detail->order_number, -4),
                 'status'                => $detail->status,
+                'payment_method'        => $paymentMethod,
+                'hold_expires_at'       => $holdExpiresAt,
                 'subtotal'              => (float) $detail->subtotal,
+                'discount_amount'       => (float) ($detail->discount_amount ?? 0),
                 'service_charge_amount' => (float) $detail->service_charge_amount,
                 'tax_amount'            => (float) $detail->tax_amount,
                 'grand_total'           => (float) $detail->grand_total,
-                'items'                 => $detail->items,
+                'items'                 => $activeItems,
             ],
         ]);
     }
@@ -97,7 +145,8 @@ class QrOrderController extends Controller
      */
     public function updateTableStatus(Request $request, string $tableIdentifier): JsonResponse
     {
-        if (!Auth::check()) {
+        $user = Auth::user();
+        if (!$user instanceof User) {
             return response()->json([
                 'success' => false,
                 'message' => 'Hanya karyawan yang sedang login yang dapat mengubah status meja.',
@@ -105,14 +154,11 @@ class QrOrderController extends Controller
         }
 
         $validated = $request->validate([
-            'status' => 'required|in:CLEANING,AVAILABLE',
+            'status'    => 'required|in:CLEANING,AVAILABLE',
+            'branch_id' => 'nullable|integer|exists:branches,id',
         ]);
 
-        $table = DB::table('tables')
-            ->where('barcode_code', $tableIdentifier)
-            ->orWhere('id', $tableIdentifier)
-            ->orWhere('number', $tableIdentifier)
-            ->first();
+        $table = $this->resolveTable($tableIdentifier, $validated['branch_id'] ?? null);
 
         if (!$table) {
             return response()->json([
@@ -121,12 +167,47 @@ class QrOrderController extends Controller
             ], 404);
         }
 
+        $branchId = (int) $table->branch_id;
+        if (!$this->userCanAccessBranch($user, $branchId)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Akun ini tidak memiliki akses pada cabang meja tersebut.',
+            ], 403);
+        }
+
+        if ($validated['status'] === 'AVAILABLE') {
+            $hasUnsettledActiveOrder = DB::table('orders')
+                ->where('branch_id', $branchId)
+                ->where('table_id', $table->id)
+                ->whereIn('status', ['OPEN', 'IN_KITCHEN', 'READY', 'SERVED', 'BILL_PRINTED', 'PARTIAL_PAID'])
+                ->exists();
+
+            if ($hasUnsettledActiveOrder) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Meja masih memiliki order aktif yang belum lunas dan tidak dapat diset AVAILABLE.',
+                ], 422);
+            }
+        }
+
         DB::table('tables')
             ->where('id', $table->id)
             ->update([
                 'status'     => $validated['status'],
                 'updated_at' => now(),
             ]);
+
+        PosAuditLog::record([
+            'branch_id'   => $branchId,
+            'event_type'  => 'TABLE_STATUS_UPDATED',
+            'actor_id'    => $user->id,
+            'description' => "QR quick-action meja {$table->number} diubah ke {$validated['status']}",
+            'metadata'    => [
+                'table_id'    => (int) $table->id,
+                'from_status' => $table->status,
+                'to_status'   => $validated['status'],
+            ],
+        ]);
 
         return response()->json([
             'success' => true,
@@ -141,7 +222,7 @@ class QrOrderController extends Controller
     }
 
     /**
-     * Submit pesanan QR Table dengan pembayaran langsung via Midtrans Snap
+     * Submit pesanan QR Table dengan pembayaran langsung via Midtrans Snap (PAY-FIRST)
      */
     public function submitOrder(Request $request, OmnichannelPaymentService $paymentService): JsonResponse
     {
@@ -149,6 +230,7 @@ class QrOrderController extends Controller
             'branch_id'            => 'required|integer|exists:branches,id',
             'table_id'             => 'required|integer|exists:tables,id',
             'customer_name'        => 'nullable|string|max:100',
+            'idempotency_key'      => 'nullable|string|max:100',
             'items'                => 'required|array|min:1',
             'items.*.menu_item_id' => 'required|integer|exists:menu_items,id',
             'items.*.qty'          => 'required|integer|min:1|max:99',
@@ -186,71 +268,58 @@ class QrOrderController extends Controller
     }
 
     /**
-     * Submit pesanan QR Table langsung ke dapur (Open Bill / Bayar di Kasir)
+     * Batalkan order QR Table yang masih PENDING agar soft-hold stok langsung dilepas.
+     */
+    public function cancelPendingOrder(
+        Request $request,
+        string $orderNumber,
+        OmnichannelPaymentService $paymentService
+    ): JsonResponse {
+        $validated = $request->validate([
+            'branch_id' => 'required|integer|exists:branches,id',
+            'table_id'  => 'required|integer|exists:tables,id',
+        ]);
+
+        $order = DB::table('orders')
+            ->where('order_number', $orderNumber)
+            ->where('branch_id', (int) $validated['branch_id'])
+            ->where('table_id', (int) $validated['table_id'])
+            ->first();
+
+        if (!$order) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Order tidak ditemukan untuk meja ini.',
+            ], 404);
+        }
+
+        if ($order->status !== 'PENDING') {
+            return response()->json([
+                'success' => false,
+                'message' => 'Hanya pesanan yang belum dibayar (PENDING) yang dapat dibatalkan.',
+            ], 422);
+        }
+
+        $result = $paymentService->handleMidtransFailure($orderNumber, 'user_cancel');
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Pesanan dibatalkan. Stok bahan baku telah dilepas kembali.',
+            'data'    => $result,
+        ]);
+    }
+
+    /**
+     * Endpoint Open Bill dinonaktifkan — QR Table wajib bayar terlebih dahulu.
+     * Dipertahankan sementara agar route lama tidak error 500.
      */
     public function submitOpenBillOrder(Request $request): JsonResponse
     {
-        $validated = $request->validate([
-            'branch_id'            => 'required|integer|exists:branches,id',
-            'table_id'             => 'required|integer|exists:tables,id',
-            'customer_name'        => 'nullable|string|max:100',
-            'items'                => 'required|array|min:1',
-            'items.*.menu_item_id' => 'required|integer|exists:menu_items,id',
-            'items.*.qty'          => 'required|integer|min:1|max:99',
-            'items.*.notes'        => 'nullable|string|max:255',
-            'items.*.extra_ids'    => 'nullable|array',
-            'items.*.extra_ids.*'  => 'integer|exists:menu_extras,id',
-        ]);
-
-        try {
-            $existingOpenOrder = DB::table('orders')
-                ->where('branch_id', (int) $validated['branch_id'])
-                ->where('table_id', (int) $validated['table_id'])
-                ->whereIn('status', ['IN_KITCHEN', 'SERVED'])
-                ->orderByDesc('id')
-                ->first();
-
-            if ($existingOpenOrder) {
-                $updatedOrder = $this->orderService->addItemsToOrder((int) $existingOpenOrder->id, [
-                    'items'           => $validated['items'],
-                    'sales_mode_code' => 'DINE_IN',
-                ]);
-
-                return response()->json([
-                    'success' => true,
-                    'message' => 'Pesanan tambahan berhasil dikirim ke dapur.',
-                    'data'    => [
-                        'order'      => $updatedOrder,
-                        'queue_code' => substr($updatedOrder->order_number, -4),
-                    ],
-                ], 201);
-            }
-
-            $result = $this->orderService->createOrder([
-                ...$validated,
-                'channel'         => 'QR_TABLE',
-                'order_type'      => 'DINE_IN',
-                'sales_mode_code' => 'DINE_IN',
-            ]);
-
-            return response()->json([
-                'success' => true,
-                'message' => 'Pesanan berhasil dikirim ke dapur. Pembayaran dapat dilakukan di kasir.',
-                'data'    => $result,
-            ], 201);
-        } catch (OutOfStockException $e) {
-            return response()->json([
-                'success'            => false,
-                'error_code'         => 'OUT_OF_STOCK',
-                'message'            => $e->getMessage(),
-                'out_of_stock_items' => $e->shortages,
-            ], 422);
-        } catch (RuntimeException $e) {
-            return response()->json([
-                'success' => false,
-                'message' => $e->getMessage(),
-            ], 422);
-        }
+        return response()->json([
+            'success'    => false,
+            'error_code' => 'PAYMENT_REQUIRED',
+            'message'    => 'Pemesanan QR Table wajib diselesaikan dengan pembayaran terlebih dahulu.',
+        ], 403);
     }
 
     /**
@@ -267,11 +336,52 @@ class QrOrderController extends Controller
             ], 422);
         }
 
-        $paperWidth = $request->query('paper', '80mm');
+        $paperWidth = (string) $request->query('paper', '80mm');
+        if (!in_array($paperWidth, ['58mm', '80mm'], true)) {
+            $paperWidth = '80mm';
+        }
 
         return response()->json([
             'success' => true,
             'data'    => $receiptService->buildCustomerReceipt((int) $order->id, $paperWidth),
         ]);
+    }
+
+    // =========================================================================
+    // INTERNAL HELPERS
+    // =========================================================================
+    private function resolveTable(string $tableIdentifier, ?int $branchId = null): ?object
+    {
+        $baseQuery = fn () => DB::table('tables')
+            ->join('floors', 'tables.floor_id', '=', 'floors.id')
+            ->select('tables.*', 'floors.branch_id')
+            ->when($branchId, fn ($q) => $q->where('floors.branch_id', $branchId));
+
+        $byBarcode = $baseQuery()->where('tables.barcode_code', $tableIdentifier)->first();
+        if ($byBarcode) {
+            return $byBarcode;
+        }
+
+        if (ctype_digit($tableIdentifier)) {
+            $byId = $baseQuery()->where('tables.id', (int) $tableIdentifier)->first();
+            if ($byId) {
+                return $byId;
+            }
+        }
+
+        return $baseQuery()->where('tables.number', $tableIdentifier)->first();
+    }
+
+    private function userCanAccessBranch(User $user, int $branchId): bool
+    {
+        $role = strtoupper((string) $user->role);
+        if (in_array($role, ['OWNER', 'SUPER_ADMIN', 'ADMIN'], true)) {
+            return true;
+        }
+
+        return DB::table('branch_users')
+            ->where('user_id', $user->id)
+            ->where('branch_id', $branchId)
+            ->exists();
     }
 }

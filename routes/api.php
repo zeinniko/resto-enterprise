@@ -11,13 +11,13 @@ use App\Services\ReceiptService;
 use Illuminate\Support\Facades\DB;
 use App\Http\Controllers\Api\QrOrderController;
 
-Route::prefix('qr-order')->middleware('throttle:40,1')->group(function () {
-    Route::get('/table/{tableIdentifier}/active-order', [QrOrderController::class, 'activeOrder']);
+Route::prefix('qr-order')->group(function () {
+    Route::get('/tables/{tableIdentifier}/catalog', [QrOrderController::class, 'catalog']);
+    Route::get('/tables/{tableIdentifier}/active-order', [QrOrderController::class, 'activeOrder']);
+    Route::post('/tables/{tableIdentifier}/status', [QrOrderController::class, 'updateTableStatus']);
     Route::post('/submit', [QrOrderController::class, 'submitOrder']);
-    Route::post('/submit-open-bill', [QrOrderController::class, 'submitOpenBillOrder']);
+    Route::post('/orders/{orderNumber}/cancel', [QrOrderController::class, 'cancelPendingOrder']);
     Route::get('/orders/{orderNumber}/receipt', [QrOrderController::class, 'receipt']);
-    Route::post('/tables/{tableIdentifier}/status', [QrOrderController::class, 'updateTableStatus'])
-        ->middleware('auth');
 });
 
 // =========================================================================
