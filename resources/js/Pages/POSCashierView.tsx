@@ -24,6 +24,11 @@ import {
   AlertCircle,
   Printer,
   Edit3,
+  ArrowRightLeft,
+  Merge,
+  Split,
+  Lock,
+  ShieldCheck,
 } from 'lucide-react';
 
 type OrderType =
@@ -137,6 +142,7 @@ interface ActiveOrder {
   service_charge_amount: number;
   tax_amount: number;
   grand_total: number;
+  paid_amount?: number;
   items?: any[];
 }
 
@@ -174,7 +180,7 @@ const OPEN_BILL_STATUS_TABS = [
   { key: 'OPEN', label: 'Baru / Open', statuses: ['OPEN', 'PENDING'] },
   { key: 'IN_KITCHEN', label: 'Di Dapur', statuses: ['IN_KITCHEN'] },
   { key: 'READY', label: 'Siap Saji', statuses: ['READY', 'SERVED'] },
-  { key: 'BILL_PRINTED', label: 'Cetak Bill', statuses: ['BILL_PRINTED'] },
+  { key: 'BILL_PRINTED', label: 'Cetak Bill', statuses: ['BILL_PRINTED', 'PARTIAL_PAID'] },
 ] as const;
 
 const KNOWN_OPEN_BILL_STATUSES: string[] = OPEN_BILL_STATUS_TABS.flatMap((t) => [
@@ -232,6 +238,39 @@ export default function POSCashierView() {
   const [kitchenTicket, setKitchenTicket] = useState<any | null>(null);
   const [loadingPrint, setLoadingPrint] = useState(false);
   const [toastMessage, setToastMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  // Table Operations Modals (Transfer, Merge, Split Bill, Split Payment)
+  const [transferSourceOrder, setTransferSourceOrder] = useState<ActiveOrder | null>(null);
+  const [transferTargetTableId, setTransferTargetTableId] = useState<number | ''>('');
+  const [mergeSourceOrder, setMergeSourceOrder] = useState<ActiveOrder | null>(null);
+  const [mergeTargetOrderId, setMergeTargetOrderId] = useState<number | ''>('');
+  const [splitOrder, setSplitOrder] = useState<ActiveOrder | null>(null);
+  const [splitQtyMap, setSplitQtyMap] = useState<Record<number, number>>({});
+  const [isSplitPaymentModalOpen, setIsSplitPaymentModalOpen] = useState(false);
+  const [splitPayMethod, setSplitPayMethod] = useState<'CASH' | 'QRIS' | 'DEBIT_CARD'>('CASH');
+  const [splitPayAmount, setSplitPayAmount] = useState<string>('');
+  const [splitPayRef, setSplitPayRef] = useState<string>('');
+
+  // Blind Closing Shift & Supervisor PIN Modals
+  const [isBlindCloseModalOpen, setIsBlindCloseModalOpen] = useState(false);
+  const [actualCashInput, setActualCashInput] = useState<string>('');
+  const [closingNotes, setClosingNotes] = useState<string>('');
+  const [blindCloseSummary, setBlindCloseSummary] = useState<{
+    starting_cash: number;
+    cash_sales: number;
+    petty_cash_in: number;
+    petty_cash_out: number;
+    ending_cash_expected: number;
+    ending_cash_actual: number;
+    variance: number;
+  } | null>(null);
+
+  const [pinModal, setPinModal] = useState<{
+    open: boolean;
+    action: string;
+    onApproved?: (pin: string) => void;
+  }>({ open: false, action: '' });
+  const [pinInput, setPinInput] = useState('');
 
   // Refs untuk polling real-time & cegah race condition / stale closure
   const toastTimerRef = useRef<number | null>(null);
@@ -309,7 +348,6 @@ export default function POSCashierView() {
         setFloors(nextFloors);
         setActiveOrders(nextOrders);
 
-        // Bila meja yang dipilih untuk order baru tiba-tiba ditempati oleh Kiosk / QR Table
         const currentSelected = selectedTableRef.current;
         if (currentSelected && !editingOrderRef.current) {
           const latestTable = nextFloors
@@ -364,7 +402,6 @@ export default function POSCashierView() {
           setPackages(nextPackages);
           setLastSyncedAt(payload.data.synced_at || new Date().toISOString());
 
-          // Cek apakah item di keranjang terkena dampak pengurangan stok dari channel lain
           const currentCart = cartRef.current;
           if (!force && currentCart.length > 0) {
             const requiredByMenuId = new Map<number, { qty: number; label: string }>();
@@ -422,7 +459,6 @@ export default function POSCashierView() {
             }
           }
 
-          // Saat perubahan datang dari polling, ikut segarkan status meja & Open Bills
           if (!force) {
             refreshTablesAndOrders(branchId);
           }
@@ -497,7 +533,6 @@ export default function POSCashierView() {
     loadPosData(false);
   }, [loadPosData]);
 
-  // Polling stok & perubahan order lintas channel (QR Table / Kiosk / POS lain)
   useEffect(() => {
     const activeBranchId = branch?.id;
     if (!activeBranchId) return;
@@ -510,7 +545,6 @@ export default function POSCashierView() {
       pollTickRef.current += 1;
       syncCatalog(activeBranchId, false);
 
-      // Segarkan meja & Open Bills tiap 4 detik jika modalnya sedang dibuka, atau tiap 12 detik di latar belakang
       if (
         isTableModalOpenRef.current ||
         isOpenBillsModalOpenRef.current ||
@@ -537,7 +571,6 @@ export default function POSCashierView() {
     };
   }, [branch?.id, syncCatalog, refreshTablesAndOrders]);
 
-  // Tangkap parameter redirect balik terpusat dari Midtrans (/payments/midtrans/return)
   useEffect(() => {
     if (handledMidtransReturnRef.current || typeof window === 'undefined') return;
 
@@ -641,12 +674,14 @@ export default function POSCashierView() {
   }, [netSubtotal, serviceCharge, branch]);
 
   const grandTotal = netSubtotal + serviceCharge + taxAmount;
+  const alreadyPaidAmount = Number(editingOrder?.paid_amount || 0);
+  const remainingTotal = Math.max(0, grandTotal - alreadyPaidAmount);
 
   const changeAmount = useMemo(() => {
     if (paymentMethod !== 'CASH') return 0;
     const paid = Number(cashTendered || 0);
-    return Math.max(0, paid - grandTotal);
-  }, [paymentMethod, cashTendered, grandTotal]);
+    return Math.max(0, paid - remainingTotal);
+  }, [paymentMethod, cashTendered, remainingTotal]);
 
   // =========================================================================
   // VALIDASI BATAS STOK KERANJANG (MENU SATUAN + PAKET COMBO)
@@ -966,6 +1001,140 @@ export default function POSCashierView() {
     }
   };
 
+  // =========================================================================
+  // AKSI TABLE OPERATIONS: TRANSFER, MERGE, SPLIT BILL & SPLIT PAYMENT
+  // =========================================================================
+  const handleConfirmTransferTable = async () => {
+    if (!transferSourceOrder?.table_id || !transferTargetTableId) {
+      showToast('error', 'Pilih meja tujuan terlebih dahulu.');
+      return;
+    }
+    try {
+      setSubmitting(true);
+      await axios.post(`/api/pos/tables/${transferSourceOrder.table_id}/transfer`, {
+        target_table_id: Number(transferTargetTableId),
+        order_id: transferSourceOrder.id,
+      });
+      showToast('success', `Pesanan ${transferSourceOrder.order_number} berhasil dipindah meja.`);
+      setTransferSourceOrder(null);
+      setTransferTargetTableId('');
+      await loadPosData(true);
+    } catch (err: any) {
+      showToast('error', err?.response?.data?.message || 'Gagal memindahkan meja.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleConfirmMergeBill = async () => {
+    if (!mergeSourceOrder || !mergeTargetOrderId) {
+      showToast('error', 'Pilih tagihan tujuan untuk digabungkan.');
+      return;
+    }
+    try {
+      setSubmitting(true);
+      await axios.post('/api/pos/orders/merge', {
+        target_order_id: Number(mergeTargetOrderId),
+        source_order_ids: [mergeSourceOrder.id],
+      });
+      showToast('success', `Tagihan ${mergeSourceOrder.order_number} berhasil digabungkan.`);
+      setMergeSourceOrder(null);
+      setMergeTargetOrderId('');
+      await loadPosData(true);
+    } catch (err: any) {
+      showToast('error', err?.response?.data?.message || 'Gagal menggabungkan tagihan.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleOpenSplitBillModal = async (ord: ActiveOrder) => {
+    try {
+      const res = await axios.get(`/api/pos/orders/${ord.id}`);
+      const detail: ActiveOrder = res.data?.data;
+      setSplitOrder(detail);
+      setSplitQtyMap({});
+    } catch {
+      showToast('error', 'Gagal memuat item pesanan untuk split bill.');
+    }
+  };
+
+  const handleConfirmSplitBill = async () => {
+    if (!splitOrder) return;
+    const items = Object.entries(splitQtyMap)
+      .filter(([, qty]) => qty > 0)
+      .map(([order_item_id, qty]) => ({
+        order_item_id: Number(order_item_id),
+        qty: Number(qty),
+      }));
+
+    if (items.length === 0) {
+      showToast('error', 'Pilih minimal 1 item untuk dipisahkan.');
+      return;
+    }
+
+    try {
+      setSubmitting(true);
+      const res = await axios.post(`/api/pos/orders/${splitOrder.id}/split-items`, {
+        items,
+      });
+      showToast('success', res.data?.message || 'Nota berhasil dipecah.');
+      setSplitOrder(null);
+      setSplitQtyMap({});
+      if (editingOrder?.id === splitOrder.id) {
+        await handleLoadActiveOrder(splitOrder.id);
+      }
+      await loadPosData(true);
+    } catch (err: any) {
+      showToast('error', err?.response?.data?.message || 'Gagal memecah tagihan.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleConfirmSplitPayment = async () => {
+    if (!editingOrder) return;
+    const amount = Number(splitPayAmount || 0);
+    if (amount <= 0) {
+      showToast('error', 'Masukkan nominal pembayaran sebagian.');
+      return;
+    }
+    if (amount > remainingTotal) {
+      showToast('error', `Nominal tidak boleh melebihi sisa tagihan (${formatRupiah(remainingTotal)}).`);
+      return;
+    }
+    if (splitPayMethod === 'DEBIT_CARD' && !splitPayRef.trim()) {
+      showToast('error', 'Masukkan Kode Approval / Ref dari struk EDC.');
+      return;
+    }
+
+    try {
+      setSubmitting(true);
+      const res = await axios.post(`/api/pos/orders/${editingOrder.id}/split-payment`, {
+        payment_method: splitPayMethod,
+        amount,
+        reference_number: splitPayMethod === 'DEBIT_CARD' ? splitPayRef.trim() || null : null,
+      });
+
+      const data = res.data?.data;
+      showToast('success', res.data?.message || 'Pembayaran sebagian berhasil dicatat.');
+      setIsSplitPaymentModalOpen(false);
+      setSplitPayAmount('');
+      setSplitPayRef('');
+
+      if (data?.status === 'PAID') {
+        resetTransactionState();
+      } else {
+        await handleLoadActiveOrder(editingOrder.id);
+      }
+      await loadPosData(true);
+    } catch (err: any) {
+      showToast('error', err?.response?.data?.message || 'Gagal memproses pembayaran sebagian.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handlePrintKitchenTicket = async (orderId: number, stationId?: number, reprint = true) => {
     try {
       setLoadingPrint(true);
@@ -985,12 +1154,47 @@ export default function POSCashierView() {
     }
   };
 
-  const handleReprintCustomerReceipt = async (orderId: number) => {
+  const requestSupervisorPin = (action: string, onApproved: (pin: string) => void) => {
+    setPinInput('');
+    setPinModal({ open: true, action, onApproved });
+  };
+
+  const handleConfirmSupervisorPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!branch || !pinInput.trim()) return;
+    try {
+      setSubmitting(true);
+      const res = await axios.post('/api/pos/verify-supervisor', {
+        branch_id: branch.id,
+        supervisor_pin: pinInput.trim(),
+        action: pinModal.action,
+      });
+      const approverName = res.data?.data?.name || 'Supervisor';
+      showToast('success', `Otorisasi disetujui oleh ${approverName}.`);
+      const approvedPin = pinInput.trim();
+      const callback = pinModal.onApproved;
+      setPinModal({ open: false, action: '' });
+      setPinInput('');
+      if (callback) callback(approvedPin);
+    } catch (err: any) {
+      showToast('error', err?.response?.data?.message || 'PIN Supervisor tidak valid.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleReprintCustomerReceipt = async (orderId: number, supervisorPin?: string) => {
     try {
       setLoadingPrint(true);
-      const res = await axios.get(`/api/pos/orders/${orderId}/reprint-receipt`, {
-        params: { paper: '80mm' },
-      });
+      const res = await axios.post(
+        `/api/pos/orders/${orderId}/reprint-receipt`,
+        {
+          supervisor_pin: supervisorPin || undefined,
+        },
+        {
+          params: { paper: '80mm' },
+        }
+      );
       const r = res.data?.data;
       if (r) {
         setKitchenTicket(null);
@@ -1007,9 +1211,44 @@ export default function POSCashierView() {
         });
       }
     } catch (err: any) {
+      if (err?.response?.status === 403 && !supervisorPin) {
+        requestSupervisorPin('REPRINT_RECEIPT', (pin) =>
+          handleReprintCustomerReceipt(orderId, pin)
+        );
+        return;
+      }
       showToast('error', err?.response?.data?.message || 'Gagal memuat struk reprint.');
     } finally {
       setLoadingPrint(false);
+    }
+  };
+
+  const handleConfirmBlindClose = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!openShift) return;
+    try {
+      setSubmitting(true);
+      const res = await axios.post(`/api/pos/shifts/${openShift.id}/close`, {
+        ending_cash_actual: Number(actualCashInput || 0),
+        notes: closingNotes.trim() || null,
+      });
+      const { shift, summary } = res.data?.data || {};
+      setBlindCloseSummary({
+        starting_cash: Number(shift?.starting_cash || 0),
+        cash_sales: Number(summary?.cash_sales_net || 0),
+        petty_cash_in: Number(summary?.petty_cash_in || 0),
+        petty_cash_out: Number(summary?.petty_cash_out || 0),
+        ending_cash_expected: Number(shift?.ending_cash_expected || summary?.expected_cash || 0),
+        ending_cash_actual: Number(shift?.ending_cash_actual || 0),
+        variance: Number(shift?.variance || 0),
+      });
+      setOpenShift(null);
+      resetTransactionState();
+      showToast('success', res.data?.message || 'Shift kasir berhasil ditutup.');
+    } catch (err: any) {
+      showToast('error', err?.response?.data?.message || 'Gagal menutup shift.');
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -1099,8 +1338,8 @@ export default function POSCashierView() {
         showToast('error', 'Masukkan nominal uang tunai diterima.');
         return;
       }
-      if (Number(cashTendered) < grandTotal) {
-        showToast('error', 'Nominal uang tunai kurang dari Total Tagihan.');
+      if (Number(cashTendered) < remainingTotal) {
+        showToast('error', 'Nominal uang tunai kurang dari Sisa Tagihan.');
         return;
       }
     }
@@ -1109,7 +1348,7 @@ export default function POSCashierView() {
       return;
     }
 
-    const paidAmount = paymentMethod === 'CASH' ? Number(cashTendered) : grandTotal;
+    const paidAmount = paymentMethod === 'CASH' ? Number(cashTendered) : remainingTotal;
 
     try {
       setSubmitting(true);
@@ -1287,11 +1526,10 @@ export default function POSCashierView() {
       {/* Toast Notification */}
       {toastMessage && (
         <div
-          className={`fixed top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-xl shadow-lg border text-xs font-semibold flex items-center gap-2 ${
-            toastMessage.type === 'success'
-              ? 'bg-emerald-600 text-white border-emerald-500'
-              : 'bg-rose-600 text-white border-rose-500'
-          }`}
+          className={`fixed top-4 left-1/2 -translate-x-1/2 z-[60] px-4 py-2.5 rounded-xl shadow-lg border text-xs font-semibold flex items-center gap-2 ${toastMessage.type === 'success'
+            ? 'bg-emerald-600 text-white border-emerald-500'
+            : 'bg-rose-600 text-white border-rose-500'
+            }`}
         >
           <AlertCircle size={15} />
           <span>{toastMessage.text}</span>
@@ -1311,9 +1549,20 @@ export default function POSCashierView() {
                   {branch?.name || 'Platform Kasir POS'}
                 </h2>
                 {openShift ? (
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBlindCloseSummary(null);
+                      setActualCashInput('');
+                      setClosingNotes('');
+                      setIsBlindCloseModalOpen(true);
+                    }}
+                    title="Klik untuk Tutup Shift (Blind Closing)"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100"
+                  >
+                    <Lock size={10} />
                     SHIFT OPEN
-                  </span>
+                  </button>
                 ) : (
                   <button
                     onClick={() => setIsShiftModalOpen(true)}
@@ -1381,11 +1630,10 @@ export default function POSCashierView() {
               <button
                 key={tab.key}
                 onClick={() => setActiveTab(tab.key as any)}
-                className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all ${
-                  activeTab === tab.key
-                    ? 'bg-indigo-600 text-white shadow-sm shadow-indigo-200'
-                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                }`}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all ${activeTab === tab.key
+                  ? 'bg-indigo-600 text-white shadow-sm shadow-indigo-200'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
               >
                 {tab.label}
               </button>
@@ -1434,11 +1682,10 @@ export default function POSCashierView() {
                       key={`pkg-${pkg.id}`}
                       onClick={() => addPackageToCart(pkg)}
                       disabled={isOutOfStock}
-                      className={`bg-gradient-to-br from-indigo-50/70 to-white border border-indigo-200 rounded-2xl p-4 text-left flex flex-col justify-between transition-all group shadow-sm ${
-                        isOutOfStock
-                          ? 'opacity-55 cursor-not-allowed'
-                          : 'hover:border-indigo-500 active:scale-95'
-                      }`}
+                      className={`bg-gradient-to-br from-indigo-50/70 to-white border border-indigo-200 rounded-2xl p-4 text-left flex flex-col justify-between transition-all group shadow-sm ${isOutOfStock
+                        ? 'opacity-55 cursor-not-allowed'
+                        : 'hover:border-indigo-500 active:scale-95'
+                        }`}
                     >
                       <div>
                         <div className="flex items-center justify-between gap-1">
@@ -1453,11 +1700,10 @@ export default function POSCashierView() {
                             pkg.available_portions !== null &&
                             pkg.available_portions !== undefined && (
                               <span
-                                className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
-                                  pkg.available_portions > 5
-                                    ? 'bg-emerald-50 text-emerald-700'
-                                    : 'bg-amber-50 text-amber-700'
-                                }`}
+                                className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${pkg.available_portions > 5
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : 'bg-amber-50 text-amber-700'
+                                  }`}
                               >
                                 Sisa {pkg.available_portions}
                               </span>
@@ -1495,11 +1741,10 @@ export default function POSCashierView() {
                       key={product.id}
                       onClick={() => handleMenuClick(product)}
                       disabled={!product.is_in_stock}
-                      className={`bg-white border rounded-2xl p-4 text-left flex flex-col justify-between transition-all group shadow-sm ${
-                        product.is_in_stock
-                          ? 'hover:border-indigo-500 border-slate-200 active:scale-95'
-                          : 'opacity-55 border-slate-200 cursor-not-allowed'
-                      }`}
+                      className={`bg-white border rounded-2xl p-4 text-left flex flex-col justify-between transition-all group shadow-sm ${product.is_in_stock
+                        ? 'hover:border-indigo-500 border-slate-200 active:scale-95'
+                        : 'opacity-55 border-slate-200 cursor-not-allowed'
+                        }`}
                     >
                       <div>
                         <div className="flex items-center justify-between gap-1">
@@ -1508,13 +1753,12 @@ export default function POSCashierView() {
                           </span>
                           {product.available_portions !== null && (
                             <span
-                              className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${
-                                product.available_portions > 5
-                                  ? 'bg-emerald-50 text-emerald-700'
-                                  : product.available_portions > 0
-                                    ? 'bg-amber-50 text-amber-700'
-                                    : 'bg-rose-50 text-rose-700'
-                              }`}
+                              className={`text-[10px] font-semibold px-1.5 py-0.5 rounded ${product.available_portions > 5
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : product.available_portions > 0
+                                  ? 'bg-amber-50 text-amber-700'
+                                  : 'bg-rose-50 text-rose-700'
+                                }`}
                             >
                               {product.available_portions > 0
                                 ? `Sisa ${product.available_portions} porsi`
@@ -1568,7 +1812,7 @@ export default function POSCashierView() {
             </button>
           </div>
 
-          {/* Order Type / Channel Switcher (Satu-satunya kontrol channel) */}
+          {/* Order Type / Channel Switcher */}
           <div className="grid grid-cols-3 gap-1.5 bg-slate-100 p-1 rounded-xl text-[11px] font-semibold">
             <button
               type="button"
@@ -1577,11 +1821,10 @@ export default function POSCashierView() {
                 setOrderType('DINE_IN');
                 setSelectedSalesModeCode('DINE_IN');
               }}
-              className={`py-1.5 rounded-lg flex items-center justify-center gap-1 transition-all disabled:opacity-60 disabled:cursor-not-allowed ${
-                orderType === 'DINE_IN'
-                  ? 'bg-white text-indigo-600 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
+              className={`py-1.5 rounded-lg flex items-center justify-center gap-1 transition-all disabled:opacity-60 disabled:cursor-not-allowed ${orderType === 'DINE_IN'
+                ? 'bg-white text-indigo-600 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+                }`}
             >
               <Utensils size={13} /> Dine In
             </button>
@@ -1593,11 +1836,10 @@ export default function POSCashierView() {
                 setSelectedSalesModeCode('TAKE_AWAY');
                 setSelectedTable(null);
               }}
-              className={`py-1.5 rounded-lg flex items-center justify-center gap-1 transition-all disabled:opacity-60 disabled:cursor-not-allowed ${
-                orderType === 'TAKE_AWAY'
-                  ? 'bg-white text-indigo-600 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
+              className={`py-1.5 rounded-lg flex items-center justify-center gap-1 transition-all disabled:opacity-60 disabled:cursor-not-allowed ${orderType === 'TAKE_AWAY'
+                ? 'bg-white text-indigo-600 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+                }`}
             >
               <ShoppingBag size={13} /> Take Away
             </button>
@@ -1613,17 +1855,15 @@ export default function POSCashierView() {
                 setOrderType(resolveOrderTypeFromSalesMode(nextCode));
                 setSelectedTable(null);
               }}
-              className={`py-1.5 rounded-lg flex items-center justify-center gap-1 transition-all disabled:opacity-60 disabled:cursor-not-allowed ${
-                isDeliveryOrder
-                  ? 'bg-white text-indigo-600 shadow-sm'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
+              className={`py-1.5 rounded-lg flex items-center justify-center gap-1 transition-all disabled:opacity-60 disabled:cursor-not-allowed ${isDeliveryOrder
+                ? 'bg-white text-indigo-600 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+                }`}
             >
               <Truck size={13} /> Delivery
             </button>
           </div>
 
-          {/* Sub-channel platform hanya muncul jika mode Delivery dipilih */}
           {isDeliveryOrder && deliverySalesModes.length > 0 && (
             <div className="flex items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5">
               <span className="text-[11px] font-semibold text-slate-500 shrink-0">
@@ -1651,7 +1891,6 @@ export default function POSCashierView() {
             </div>
           )}
 
-          {/* Label info saat mengedit order otomatis (QR Table / Kiosk) */}
           {editingOrder &&
             (orderType === 'QR_TABLE' || orderType === 'KIOSK_PICKUP') && (
               <div className="px-3 py-1.5 rounded-xl bg-indigo-50 border border-indigo-200 text-[11px] font-semibold text-indigo-700">
@@ -1659,16 +1898,14 @@ export default function POSCashierView() {
               </div>
             )}
 
-          {/* Pilih Meja (Jika Dine In) */}
           {orderType === 'DINE_IN' && !editingOrder && (
             <button
               type="button"
               onClick={handleOpenTableModal}
-              className={`w-full px-3 py-2 rounded-xl border text-xs font-semibold flex items-center justify-between transition-colors ${
-                selectedTable
-                  ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
-                  : 'bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100'
-              }`}
+              className={`w-full px-3 py-2 rounded-xl border text-xs font-semibold flex items-center justify-between transition-colors ${selectedTable
+                ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
+                : 'bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100'
+                }`}
             >
               <span>
                 {selectedTable
@@ -1682,7 +1919,6 @@ export default function POSCashierView() {
 
         {/* Daftar Item Keranjang */}
         <div className="flex-1 overflow-y-auto p-4 space-y-3 divide-y divide-slate-100">
-          {/* Item yang sudah tersimpan di Open Bill (kecuali yang sudah soft-void) */}
           {editingOrder?.items
             ?.filter((existing: any) => !existing.is_voided)
             .map((existing: any) => (
@@ -1707,7 +1943,6 @@ export default function POSCashierView() {
               </div>
             ))}
 
-          {/* Item Baru di Keranjang */}
           {cart.length > 0 ? (
             cart.map((item) => {
               const unitPrice = getEffectiveUnitPrice(item);
@@ -1775,7 +2010,6 @@ export default function POSCashierView() {
 
         {/* Footer: Diskon, Member, Total & Metode Pembayaran */}
         <div className="p-4 bg-slate-50 border-t border-slate-200 space-y-3 shrink-0">
-          {/* Promo & Tier Member */}
           <div className="grid grid-cols-2 gap-2">
             <div className="relative">
               <Tag size={12} className="absolute left-2.5 top-2.5 text-slate-400" />
@@ -1838,6 +2072,18 @@ export default function POSCashierView() {
               <span>GRAND TOTAL</span>
               <span className="font-mono text-indigo-600 text-base">{formatRupiah(grandTotal)}</span>
             </div>
+            {alreadyPaidAmount > 0 && (
+              <>
+                <div className="flex justify-between text-emerald-700 text-[11px] font-semibold">
+                  <span>Sudah Dibayar (DP / Split)</span>
+                  <span className="font-mono">-{formatRupiah(alreadyPaidAmount)}</span>
+                </div>
+                <div className="flex justify-between text-rose-600 text-xs font-bold">
+                  <span>SISA TAGIHAN</span>
+                  <span className="font-mono">{formatRupiah(remainingTotal)}</span>
+                </div>
+              </>
+            )}
           </div>
 
           {/* Pilihan Metode Pembayaran */}
@@ -1854,11 +2100,10 @@ export default function POSCashierView() {
                   key={m.key}
                   type="button"
                   onClick={() => setPaymentMethod(m.key as any)}
-                  className={`flex flex-col items-center justify-center p-2 rounded-xl border text-xs font-semibold gap-1 transition-all ${
-                    active
-                      ? 'bg-indigo-50 border-indigo-500 text-indigo-700 shadow-sm'
-                      : 'bg-white hover:bg-slate-100 border-slate-200 text-slate-700'
-                  }`}
+                  className={`flex flex-col items-center justify-center p-2 rounded-xl border text-xs font-semibold gap-1 transition-all ${active
+                    ? 'bg-indigo-50 border-indigo-500 text-indigo-700 shadow-sm'
+                    : 'bg-white hover:bg-slate-100 border-slate-200 text-slate-700'
+                    }`}
                 >
                   <Icon size={16} className={m.color} />
                   {m.label}
@@ -1867,8 +2112,7 @@ export default function POSCashierView() {
             })}
           </div>
 
-          {/* Input Tunai + Nominal Cepat & Kembalian */}
-          {paymentMethod === 'CASH' && grandTotal > 0 && (
+          {paymentMethod === 'CASH' && remainingTotal > 0 && (
             <div className="bg-white p-2.5 rounded-xl border border-slate-200 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-semibold text-slate-500">Uang Diterima:</span>
@@ -1884,7 +2128,7 @@ export default function POSCashierView() {
               <div className="flex gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setCashTendered(String(grandTotal))}
+                  onClick={() => setCashTendered(String(remainingTotal))}
                   className="flex-1 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-md text-[10px] font-bold"
                 >
                   Uang Pas
@@ -1909,8 +2153,7 @@ export default function POSCashierView() {
             </div>
           )}
 
-          {/* Input Approval / Ref Code EDC */}
-          {paymentMethod === 'DEBIT_CARD' && grandTotal > 0 && (
+          {paymentMethod === 'DEBIT_CARD' && remainingTotal > 0 && (
             <div className="bg-white p-2.5 rounded-xl border border-slate-200 flex items-center justify-between gap-2">
               <span className="text-[11px] font-semibold text-slate-500">Approval / Ref:</span>
               <input
@@ -1921,6 +2164,22 @@ export default function POSCashierView() {
                 className="w-40 px-2.5 py-1 font-mono text-xs bg-slate-50 border border-slate-300 rounded-lg focus:outline-none focus:border-indigo-500"
               />
             </div>
+          )}
+
+          {/* Tombol Bayar Sebagian (Split Payment) jika editingOrder aktif */}
+          {editingOrder && remainingTotal > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setSplitPayAmount(String(Math.round(remainingTotal / 2)));
+                setSplitPayMethod('CASH');
+                setSplitPayRef('');
+                setIsSplitPaymentModalOpen(true);
+              }}
+              className="w-full py-2 px-3 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5"
+            >
+              <Split size={13} /> Bayar Sebagian (Split Payment)
+            </button>
           )}
 
           {/* Action Buttons */}
@@ -2027,20 +2286,18 @@ export default function POSCashierView() {
                             setSelectedTable(t);
                             setIsTableModalOpen(false);
                           }}
-                          className={`p-3 rounded-xl border text-left transition-all ${
-                            isAvailable
-                              ? 'bg-emerald-50/60 border-emerald-200 hover:border-indigo-500 text-slate-800'
-                              : 'bg-rose-50/70 border-rose-200 text-slate-400 cursor-not-allowed'
-                          }`}
+                          className={`p-3 rounded-xl border text-left transition-all ${isAvailable
+                            ? 'bg-emerald-50/60 border-emerald-200 hover:border-indigo-500 text-slate-800'
+                            : 'bg-rose-50/70 border-rose-200 text-slate-400 cursor-not-allowed'
+                            }`}
                         >
                           <div className="font-mono font-bold text-sm">{t.number}</div>
                           <div className="text-[10px] mt-0.5">Kapasitas: {t.capacity} org</div>
                           <span
-                            className={`inline-block mt-1.5 px-1.5 py-0.5 rounded text-[9px] font-bold ${
-                              isAvailable
-                                ? 'bg-emerald-100 text-emerald-700'
-                                : 'bg-rose-100 text-rose-700'
-                            }`}
+                            className={`inline-block mt-1.5 px-1.5 py-0.5 rounded text-[9px] font-bold ${isAvailable
+                              ? 'bg-emerald-100 text-emerald-700'
+                              : 'bg-rose-100 text-rose-700'
+                              }`}
                           >
                             {t.status}
                           </span>
@@ -2135,11 +2392,11 @@ export default function POSCashierView() {
       )}
 
       {/* =====================================================================
-          MODAL 4: DAFTAR OPEN BILLS (TAB STATUS + FILTER CHANNEL)
+          MODAL 4: DAFTAR OPEN BILLS (TAB STATUS + FILTER CHANNEL + OPERASI MEJA)
          ===================================================================== */}
       {isOpenBillsModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-2xl overflow-hidden max-h-[85vh] flex flex-col">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-3xl overflow-hidden max-h-[85vh] flex flex-col">
             <div className="px-5 py-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-3">
               <div>
                 <h3 className="font-bold text-sm text-slate-900">
@@ -2180,7 +2437,6 @@ export default function POSCashierView() {
               </div>
             </div>
 
-            {/* Tab Status */}
             <div className="px-4 py-2.5 bg-white border-b border-slate-200 flex items-center gap-1.5 overflow-x-auto shrink-0">
               {OPEN_BILL_STATUS_TABS.map((tab) => {
                 const count = ordersByChannel.filter((ord) =>
@@ -2192,21 +2448,19 @@ export default function POSCashierView() {
                     key={tab.key}
                     type="button"
                     onClick={() => setOpenBillStatusTab(tab.key)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-all ${
-                      active
-                        ? 'bg-indigo-600 text-white shadow-sm shadow-indigo-200'
-                        : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                    }`}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-all ${active
+                      ? 'bg-indigo-600 text-white shadow-sm shadow-indigo-200'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      }`}
                   >
                     <span>{tab.label}</span>
                     <span
-                      className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold leading-none ${
-                        active
-                          ? 'bg-white/25 text-white'
-                          : count > 0
-                            ? 'bg-amber-100 text-amber-800'
-                            : 'bg-slate-200 text-slate-500'
-                      }`}
+                      className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold leading-none ${active
+                        ? 'bg-white/25 text-white'
+                        : count > 0
+                          ? 'bg-amber-100 text-amber-800'
+                          : 'bg-slate-200 text-slate-500'
+                        }`}
                     >
                       {count}
                     </span>
@@ -2218,19 +2472,17 @@ export default function POSCashierView() {
                 <button
                   type="button"
                   onClick={() => setOpenBillStatusTab('OTHER')}
-                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-all ${
-                    openBillStatusTab === 'OTHER'
-                      ? 'bg-indigo-600 text-white shadow-sm shadow-indigo-200'
-                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                  }`}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap transition-all ${openBillStatusTab === 'OTHER'
+                    ? 'bg-indigo-600 text-white shadow-sm shadow-indigo-200'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    }`}
                 >
                   <span>Lainnya</span>
                   <span
-                    className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold leading-none ${
-                      openBillStatusTab === 'OTHER'
-                        ? 'bg-white/25 text-white'
-                        : 'bg-slate-200 text-slate-600'
-                    }`}
+                    className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold leading-none ${openBillStatusTab === 'OTHER'
+                      ? 'bg-white/25 text-white'
+                      : 'bg-slate-200 text-slate-600'
+                      }`}
                   >
                     {otherStatusCount}
                   </span>
@@ -2256,7 +2508,7 @@ export default function POSCashierView() {
                 filteredOpenBills.map((ord) => (
                   <div
                     key={ord.id}
-                    className="p-3.5 rounded-xl border border-slate-200 hover:border-indigo-400 flex items-center justify-between gap-3"
+                    className="p-3.5 rounded-xl border border-slate-200 hover:border-indigo-400 flex flex-wrap items-center justify-between gap-3"
                   >
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
@@ -2277,10 +2529,44 @@ export default function POSCashierView() {
                         </span>
                       </div>
                     </div>
-                    <div className="text-right flex items-center gap-2 shrink-0">
+                    <div className="text-right flex flex-wrap items-center gap-1.5 shrink-0">
                       <span className="font-mono font-bold text-slate-900 mr-1">
                         {formatRupiah(ord.grand_total)}
                       </span>
+                      {ord.table_id && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTransferSourceOrder(ord);
+                            setTransferTargetTableId('');
+                          }}
+                          title="Pindah Meja"
+                          className="p-1.5 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 rounded-lg"
+                        >
+                          <ArrowRightLeft size={13} />
+                        </button>
+                      )}
+                      {activeOrders.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMergeSourceOrder(ord);
+                            setMergeTargetOrderId('');
+                          }}
+                          title="Gabung Bill (Merge)"
+                          className="p-1.5 bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 rounded-lg"
+                        >
+                          <Merge size={13} />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleOpenSplitBillModal(ord)}
+                        title="Pecah Nota (Split Bill per Item)"
+                        className="p-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg"
+                      >
+                        <Split size={13} />
+                      </button>
                       <button
                         type="button"
                         disabled={loadingPrint}
@@ -2322,9 +2608,8 @@ export default function POSCashierView() {
           <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-sm overflow-hidden">
             <div className="pos-print-area">
               <div
-                className={`p-5 text-white text-center ${
-                  receiptResult.is_reprint ? 'bg-amber-600' : 'bg-emerald-600'
-                }`}
+                className={`p-5 text-white text-center ${receiptResult.is_reprint ? 'bg-amber-600' : 'bg-emerald-600'
+                  }`}
               >
                 {receiptResult.is_reprint ? (
                   <>
@@ -2464,6 +2749,478 @@ export default function POSCashierView() {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* =====================================================================
+          MODAL 7: PINDAH MEJA (TRANSFER TABLE)
+         ===================================================================== */}
+      {transferSourceOrder && (
+        <div className="fixed inset-0 z-[55] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-sm overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+              <h3 className="font-bold text-sm text-slate-900">
+                Pindah Meja ({transferSourceOrder.order_number})
+              </h3>
+              <button onClick={() => setTransferSourceOrder(null)} className="text-slate-400 hover:text-slate-700">
+                <X size={18} />
+              </button>
+            </div>
+            <div className="p-5 space-y-3 text-xs">
+              <p className="text-slate-600">
+                Dari meja saat ini:{' '}
+                <span className="font-bold text-slate-900">
+                  {transferSourceOrder.table_number || `#${transferSourceOrder.table_id}`}
+                </span>
+              </p>
+              <select
+                value={transferTargetTableId}
+                onChange={(e) => setTransferTargetTableId(e.target.value ? Number(e.target.value) : '')}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl font-semibold text-slate-800 focus:outline-none focus:border-indigo-500"
+              >
+                <option value="">-- Pilih Meja Tujuan (Kosong) --</option>
+                {floors
+                  .flatMap((f) => f.tables)
+                  .filter((t) => t.status === 'AVAILABLE' && t.id !== transferSourceOrder.table_id)
+                  .map((t) => (
+                    <option key={t.id} value={t.id}>
+                      Meja {t.number} (Kap. {t.capacity} org)
+                    </option>
+                  ))}
+              </select>
+            </div>
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex justify-end gap-2">
+              <button
+                onClick={() => setTransferSourceOrder(null)}
+                className="px-4 py-2 border border-slate-300 rounded-xl text-xs font-semibold text-slate-600"
+              >
+                Batal
+              </button>
+              <button
+                disabled={submitting || !transferTargetTableId}
+                onClick={handleConfirmTransferTable}
+                className="px-4 py-2 bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold"
+              >
+                Pindahkan Meja
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================================
+          MODAL 8: GABUNG BILL (MERGE BILL)
+         ===================================================================== */}
+      {mergeSourceOrder && (
+        <div className="fixed inset-0 z-[55] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-sm overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+              <h3 className="font-bold text-sm text-slate-900">
+                Gabung Tagihan (Merge)
+              </h3>
+              <button onClick={() => setMergeSourceOrder(null)} className="text-slate-400 hover:text-slate-700">
+                <X size={18} />
+              </button>
+            </div>
+            <div className="p-5 space-y-3 text-xs">
+              <p className="text-slate-600">
+                Sumber:{' '}
+                <span className="font-mono font-bold text-indigo-600">
+                  {mergeSourceOrder.order_number}
+                </span>{' '}
+                ({formatRupiah(mergeSourceOrder.grand_total)})
+              </p>
+              <select
+                value={mergeTargetOrderId}
+                onChange={(e) => setMergeTargetOrderId(e.target.value ? Number(e.target.value) : '')}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl font-semibold text-slate-800 focus:outline-none focus:border-indigo-500"
+              >
+                <option value="">-- Pilih Tagihan Tujuan --</option>
+                {activeOrders
+                  .filter((o) => o.id !== mergeSourceOrder.id)
+                  .map((o) => (
+                    <option key={o.id} value={o.id}>
+                      {o.order_number} {o.table_number ? `(Meja ${o.table_number})` : ''} -{' '}
+                      {formatRupiah(o.grand_total)}
+                    </option>
+                  ))}
+              </select>
+            </div>
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex justify-end gap-2">
+              <button
+                onClick={() => setMergeSourceOrder(null)}
+                className="px-4 py-2 border border-slate-300 rounded-xl text-xs font-semibold text-slate-600"
+              >
+                Batal
+              </button>
+              <button
+                disabled={submitting || !mergeTargetOrderId}
+                onClick={handleConfirmMergeBill}
+                className="px-4 py-2 bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold"
+              >
+                Gabungkan Bill
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================================
+          MODAL 9: PECAH NOTA (SPLIT BILL PER ITEM)
+         ===================================================================== */}
+      {splitOrder && (
+        <div className="fixed inset-0 z-[55] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden max-h-[85vh] flex flex-col">
+            <div className="px-5 py-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+              <h3 className="font-bold text-sm text-slate-900">
+                Split Bill ({splitOrder.order_number})
+              </h3>
+              <button onClick={() => setSplitOrder(null)} className="text-slate-400 hover:text-slate-700">
+                <X size={18} />
+              </button>
+            </div>
+            <div className="p-4 overflow-y-auto space-y-2.5 text-xs">
+              <p className="text-slate-500">
+                Atur jumlah (qty) item yang ingin dipisahkan ke nota baru.
+              </p>
+              {(splitOrder.items || [])
+                .filter((it: any) => !it.is_voided)
+                .map((it: any) => {
+                  const chosen = splitQtyMap[it.id] || 0;
+                  return (
+                    <div
+                      key={it.id}
+                      className="p-3 rounded-xl border border-slate-200 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-bold text-slate-800 truncate">{it.menu_name}</div>
+                        <div className="text-[11px] text-slate-500 font-mono">
+                          Tersedia: {it.qty}x @ {formatRupiah(it.unit_price)}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSplitQtyMap((prev) => ({
+                              ...prev,
+                              [it.id]: Math.max(0, (prev[it.id] || 0) - 1),
+                            }))
+                          }
+                          className="text-slate-500 hover:text-slate-900"
+                        >
+                          <Minus size={12} />
+                        </button>
+                        <span className="font-mono font-bold w-6 text-center">{chosen}</span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSplitQtyMap((prev) => ({
+                              ...prev,
+                              [it.id]: Math.min(Number(it.qty), (prev[it.id] || 0) + 1),
+                            }))
+                          }
+                          className="text-slate-500 hover:text-slate-900"
+                        >
+                          <Plus size={12} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+            </div>
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex justify-end gap-2">
+              <button
+                onClick={() => setSplitOrder(null)}
+                className="px-4 py-2 border border-slate-300 rounded-xl text-xs font-semibold text-slate-600"
+              >
+                Batal
+              </button>
+              <button
+                disabled={submitting}
+                onClick={handleConfirmSplitBill}
+                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold"
+              >
+                Buat Nota Pecahan
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================================
+          MODAL 10: SPLIT PAYMENT (BAYAR SEBAGIAN / MULTI-TENDER)
+         ===================================================================== */}
+      {isSplitPaymentModalOpen && editingOrder && (
+        <div className="fixed inset-0 z-[55] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-sm overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+              <h3 className="font-bold text-sm text-slate-900">
+                Bayar Sebagian ({editingOrder.order_number})
+              </h3>
+              <button
+                onClick={() => setIsSplitPaymentModalOpen(false)}
+                className="text-slate-400 hover:text-slate-700"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="p-5 space-y-3 text-xs">
+              <div className="flex justify-between">
+                <span className="text-slate-500">Sisa Tagihan</span>
+                <span className="font-mono font-bold text-rose-600">
+                  {formatRupiah(remainingTotal)}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                {(['CASH', 'QRIS', 'DEBIT_CARD'] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setSplitPayMethod(m)}
+                    className={`py-2 rounded-xl border font-bold text-[11px] ${splitPayMethod === m
+                      ? 'bg-indigo-50 border-indigo-500 text-indigo-700'
+                      : 'bg-white border-slate-200 text-slate-600'
+                      }`}
+                  >
+                    {m === 'DEBIT_CARD' ? 'EDC' : m}
+                  </button>
+                ))}
+              </div>
+              <div>
+                <label className="block font-semibold text-slate-700 mb-1">Nominal Bayar (Rp)</label>
+                <input
+                  type="number"
+                  min="1"
+                  value={splitPayAmount}
+                  onChange={(e) => setSplitPayAmount(e.target.value)}
+                  className="w-full px-3 py-2 font-mono font-bold bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+              {splitPayMethod === 'DEBIT_CARD' && (
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">Approval / Ref EDC</label>
+                  <input
+                    type="text"
+                    value={splitPayRef}
+                    onChange={(e) => setSplitPayRef(e.target.value)}
+                    placeholder="Kode dari struk EDC"
+                    className="w-full px-3 py-2 font-mono bg-slate-50 border border-slate-300 rounded-xl focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
+              )}
+            </div>
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex justify-end gap-2">
+              <button
+                onClick={() => setIsSplitPaymentModalOpen(false)}
+                className="px-4 py-2 border border-slate-300 rounded-xl text-xs font-semibold text-slate-600"
+              >
+                Batal
+              </button>
+              <button
+                disabled={submitting}
+                onClick={handleConfirmSplitPayment}
+                className="px-4 py-2 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold"
+              >
+                Catat Pembayaran
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================================
+          MODAL 11: BLIND CLOSING SHIFT
+         ===================================================================== */}
+      {isBlindCloseModalOpen && (
+        <div className="fixed inset-0 z-[58] flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-sm overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Lock size={16} className="text-rose-600" />
+                <h3 className="font-bold text-sm text-slate-900">Tutup Shift (Blind Closing)</h3>
+              </div>
+              <button
+                onClick={() => {
+                  setIsBlindCloseModalOpen(false);
+                  if (!openShift) setIsShiftModalOpen(true);
+                }}
+                className="text-slate-400 hover:text-slate-700"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {!blindCloseSummary ? (
+              <form onSubmit={handleConfirmBlindClose} className="p-5 space-y-4 text-xs">
+                <p className="text-slate-500">
+                  Hitung fisik uang tunai di laci kasir. Sistem akan membandingkan secara otomatis
+                  setelah shift ditutup.
+                </p>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Total Uang Fisik di Laci (Rp) *
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    required
+                    value={actualCashInput}
+                    onChange={(e) => setActualCashInput(e.target.value)}
+                    placeholder="Masukkan total uang fisik"
+                    className="w-full px-3 py-2 font-mono font-bold bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
+                <div>
+                  <label className="block font-semibold text-slate-700 mb-1">
+                    Catatan Closing (Opsional)
+                  </label>
+                  <textarea
+                    rows={2}
+                    value={closingNotes}
+                    onChange={(e) => setClosingNotes(e.target.value)}
+                    placeholder="Keterangan selisih / serah terima..."
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:border-indigo-500"
+                  />
+                </div>
+                <div className="flex justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setIsBlindCloseModalOpen(false)}
+                    className="px-4 py-2 border border-slate-300 rounded-xl text-xs font-semibold text-slate-600"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="px-4 py-2 bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold"
+                  >
+                    {submitting ? 'Menutup...' : 'Tutup Shift'}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="p-5 space-y-2.5 text-xs">
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Modal Awal</span>
+                  <span className="font-mono font-semibold">{formatRupiah(blindCloseSummary.starting_cash)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Penjualan Tunai (Net)</span>
+                  <span className="font-mono font-semibold">{formatRupiah(blindCloseSummary.cash_sales)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Kas Masuk / Keluar</span>
+                  <span className="font-mono font-semibold">
+                    +{formatRupiah(blindCloseSummary.petty_cash_in)} / -{formatRupiah(blindCloseSummary.petty_cash_out)}
+                  </span>
+                </div>
+                <div className="flex justify-between pt-2 border-t border-slate-200">
+                  <span className="text-slate-600 font-semibold">Seharusnya (Sistem)</span>
+                  <span className="font-mono font-bold text-slate-900">
+                    {formatRupiah(blindCloseSummary.ending_cash_expected)}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-600 font-semibold">Fisik Kasir (Aktual)</span>
+                  <span className="font-mono font-bold text-indigo-600">
+                    {formatRupiah(blindCloseSummary.ending_cash_actual)}
+                  </span>
+                </div>
+                <div className="flex justify-between pt-2 border-t border-slate-200 text-sm">
+                  <span className="font-bold text-slate-700">Selisih (Variance)</span>
+                  <span
+                    className={`font-mono font-extrabold ${blindCloseSummary.variance === 0
+                      ? 'text-emerald-600'
+                      : blindCloseSummary.variance < 0
+                        ? 'text-rose-600'
+                        : 'text-amber-600'
+                      }`}
+                  >
+                    {formatRupiah(blindCloseSummary.variance)}
+                  </span>
+                </div>
+                <div className="pt-3 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsBlindCloseModalOpen(false);
+                      setBlindCloseSummary(null);
+                      setIsShiftModalOpen(true);
+                    }}
+                    className="w-full py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold"
+                  >
+                    Selesai & Buka Shift Baru
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================================
+          MODAL 12: OTORISASI PIN SUPERVISOR
+         ===================================================================== */}
+      {pinModal.open && (
+        <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm">
+          <form
+            onSubmit={handleConfirmSupervisorPin}
+            className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-xs overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-slate-200 bg-amber-50 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <ShieldCheck size={17} className="text-amber-600" />
+                <h3 className="font-bold text-sm text-slate-900">Otorisasi Supervisor</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setPinModal({ open: false, action: '' });
+                  setPinInput('');
+                }}
+                className="text-slate-400 hover:text-slate-700"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="p-5 space-y-3 text-xs">
+              <p className="text-slate-600">
+                Aksi <span className="font-mono font-bold text-slate-800">{pinModal.action}</span>{' '}
+                memerlukan persetujuan PIN Supervisor / Manager.
+              </p>
+              <input
+                type="password"
+                inputMode="numeric"
+                autoFocus
+                required
+                value={pinInput}
+                onChange={(e) => setPinInput(e.target.value)}
+                placeholder="Masukkan PIN Supervisor"
+                className="w-full px-3 py-2 text-center tracking-widest font-mono font-bold text-base bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:border-amber-500"
+              />
+            </div>
+            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setPinModal({ open: false, action: '' });
+                  setPinInput('');
+                }}
+                className="px-3.5 py-2 border border-slate-300 rounded-xl text-xs font-semibold text-slate-600"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={submitting || !pinInput.trim()}
+                className="px-4 py-2 bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold"
+              >
+                {submitting ? 'Memverifikasi...' : 'Verifikasi PIN'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

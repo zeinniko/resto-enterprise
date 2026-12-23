@@ -27,6 +27,7 @@ class Order extends Model
     public const STATUS_CANCELLED        = 'CANCELLED';
     public const STATUS_PARTIAL_REFUNDED = 'PARTIAL_REFUNDED';
     public const STATUS_REFUNDED         = 'REFUNDED';
+    public const STATUS_MERGED           = 'MERGED';
 
     // Order yang masih aktif di operasional kasir/meja (belum selesai)
     public const ACTIVE_STATUSES = [
@@ -52,6 +53,7 @@ class Order extends Model
         self::STATUS_PAID,
         self::STATUS_VOIDED,
         self::STATUS_CANCELLED,
+        self::STATUS_MERGED,
         self::STATUS_PARTIAL_REFUNDED,
         self::STATUS_REFUNDED,
     ];
@@ -74,6 +76,12 @@ class Order extends Model
     public const CHANNEL_SHOPEEFOOD = 'SHOPEEFOOD';
     public const CHANNEL_WEB_ORDER  = 'WEB_ORDER';
 
+    public const AGGREGATOR_CHANNELS = [
+        self::CHANNEL_GOFOOD,
+        self::CHANNEL_GRABFOOD,
+        self::CHANNEL_SHOPEEFOOD,
+    ];
+
     // =========================================================================
     // FILLABLE & CASTS
     // =========================================================================
@@ -86,9 +94,13 @@ class Order extends Model
         'discount_id',
         'membership_type_id',
         'user_id',
+        'merged_into_order_id',
+        'paid_amount',
+        'bill_group_code',
         'order_number',
         'queue_code',
         'external_order_id',
+        'external_short_id',
         'idempotency_key',
         'order_type',
         'channel',
@@ -101,6 +113,7 @@ class Order extends Model
         'tax_amount',
         'service_charge_amount',
         'grand_total',
+        'commission_amount',
         'notes',
         'bill_print_count',
         'reprint_count',
@@ -123,6 +136,8 @@ class Order extends Model
         'tax_amount'            => 'decimal:2',
         'service_charge_amount' => 'decimal:2',
         'grand_total'           => 'decimal:2',
+        'commission_amount'     => 'decimal:2',
+        'paid_amount'           => 'decimal:2',
         'bill_printed_at'       => 'datetime',
         'parked_at'             => 'datetime',
         'paid_at'               => 'datetime',
@@ -192,6 +207,16 @@ class Order extends Model
         return $this->hasMany(self::class, 'parent_order_id');
     }
 
+    public function mergedIntoOrder(): BelongsTo
+    {
+        return $this->belongsTo(self::class, 'merged_into_order_id');
+    }
+
+    public function mergedSourceOrders(): HasMany
+    {
+        return $this->hasMany(self::class, 'merged_into_order_id');
+    }
+
     public function items(): HasMany
     {
         return $this->hasMany(OrderItem::class);
@@ -235,6 +260,11 @@ class Order extends Model
         return $query->where('status', self::STATUS_PAID);
     }
 
+    public function scopeAggregator(Builder $query): Builder
+    {
+        return $query->whereIn('channel', self::AGGREGATOR_CHANNELS);
+    }
+
     public function scopeForBranch(Builder $query, int $branchId): Builder
     {
         return $query->where('branch_id', $branchId);
@@ -269,6 +299,12 @@ class Order extends Model
             || str_starts_with((string) $this->order_number, 'KSK-');
     }
 
+    public function isAggregatorOrder(): bool
+    {
+        return in_array(strtoupper((string) $this->channel), self::AGGREGATOR_CHANNELS, true)
+            || $this->order_type === self::TYPE_DELIVERY_AGGREGATOR;
+    }
+
     public function canBeModified(): bool
     {
         return !$this->isFinal();
@@ -282,9 +318,17 @@ class Order extends Model
 
     public function getDisplayQueueCodeAttribute(): string
     {
+        if (!empty($this->external_short_id)) {
+            return $this->external_short_id;
+        }
         if (!empty($this->queue_code)) {
             return $this->queue_code;
         }
         return substr((string) $this->order_number, -4);
+    }
+
+    public function getNetRevenueAttribute(): float
+    {
+        return round(max(0.0, (float) $this->grand_total - (float) ($this->commission_amount ?? 0)), 2);
     }
 }

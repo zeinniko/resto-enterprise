@@ -12,10 +12,14 @@ class Shift extends Model
     protected $fillable = [
         'branch_id',
         'user_id',
+        'device_id',
         'opened_at',
         'closed_at',
         'starting_cash',
         'ending_cash_actual',
+        'closed_by',
+        'actual_cash_breakdown',
+        'expected_cash_breakdown',
         'ending_cash_expected',
         'variance',
         'status',
@@ -23,12 +27,14 @@ class Shift extends Model
     ];
 
     protected $casts = [
-        'opened_at' => 'datetime',
-        'closed_at' => 'datetime',
-        'starting_cash' => 'decimal:2',
-        'ending_cash_actual' => 'decimal:2',
-        'ending_cash_expected' => 'decimal:2',
-        'variance' => 'decimal:2',
+        'opened_at'               => 'datetime',
+        'closed_at'               => 'datetime',
+        'starting_cash'           => 'decimal:2',
+        'ending_cash_actual'      => 'decimal:2',
+        'ending_cash_expected'    => 'decimal:2',
+        'variance'                => 'decimal:2',
+        'actual_cash_breakdown'   => 'array',
+        'expected_cash_breakdown' => 'array',
     ];
 
     public function branch()
@@ -39,6 +45,11 @@ class Shift extends Model
     public function user()
     {
         return $this->belongsTo(User::class);
+    }
+
+    public function closedByUser()
+    {
+        return $this->belongsTo(User::class, 'closed_by');
     }
 
     public function orders()

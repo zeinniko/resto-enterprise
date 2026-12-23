@@ -10,6 +10,14 @@ use App\Services\ReceiptService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
+use App\Http\Controllers\Api\AggregatorWebhookController;
+
+Route::prefix('webhooks/aggregators')->group(function () {
+    Route::post('/gofood', [AggregatorWebhookController::class, 'handleGoFood']);
+    Route::post('/grabfood', [AggregatorWebhookController::class, 'handleGrabFood']);
+    Route::post('/shopeefood', [AggregatorWebhookController::class, 'handleShopeeFood']);
+});
+
 
 // =========================================================================
 // 0. QR TABLE SELF-ORDERING (Publik untuk tamu)
@@ -47,6 +55,9 @@ Route::middleware(['auth:sanctum', 'role:pos'])->prefix('pos')->group(function (
 
     Route::get('/orders', [PosController::class, 'orders']);
     Route::get('/orders/{orderId}', [PosController::class, 'showOrder']);
+    Route::post('/orders/merge', [PosController::class, 'mergeBills']);
+    Route::post('/orders/{orderId}/split-items', [PosController::class, 'splitOrderItems']);
+    Route::post('/orders/{orderId}/split-payment', [PosController::class, 'addSplitPayment']);
     Route::post('/orders', [PosController::class, 'storeOrder']);
     Route::post('/orders/checkout', [PosController::class, 'checkoutOrder']); // ATOMIC!
     Route::post('/orders/{orderId}/items', [PosController::class, 'addOrderItems']);
