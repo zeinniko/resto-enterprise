@@ -17,12 +17,22 @@ class OrderItem extends Model
         'subtotal',
         'notes',
         'kitchen_status',
+        'is_voided',
+        'void_stock_action',
+        'cancel_reason_id',
+        'cancel_reason_note',
+        'voided_by',
+        'void_approved_by',
+        'voided_at',
+        'original_order_id',
     ];
 
     protected $casts = [
         'unit_price' => 'decimal:2',
         'qty' => 'integer',
         'subtotal' => 'decimal:2',
+        'is_voided' => 'boolean',
+        'voided_at' => 'datetime',
     ];
 
     public function order()
