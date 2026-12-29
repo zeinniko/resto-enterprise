@@ -32,7 +32,8 @@ class PosController extends Controller
     {
         $validated = $request->validate([
             'login'     => 'required|string|max:120',
-            'pin'       => 'required|string|min:4|max:6',
+            'password'  => 'required_without:pin|string',
+            'pin'       => 'required_without:password|string|min:4|max:6',
             'branch_id' => 'nullable|integer|exists:branches,id',
         ]);
 
@@ -41,7 +42,7 @@ class PosController extends Controller
             $seconds = RateLimiter::availableIn($throttleKey);
             return response()->json([
                 'success' => false,
-                'message' => "Terlalu banyak percobaan PIN. Coba lagi dalam {$seconds} detik.",
+                'message' => "Terlalu banyak percobaan login. Coba lagi dalam {$seconds} detik.",
             ], 429);
         }
 
@@ -52,7 +53,14 @@ class PosController extends Controller
             })
             ->first();
 
-        if (!$user || !$user->pin || !Hash::check($validated['pin'], $user->pin)) {
+        $usePassword = !empty($validated['password']);
+        $credentialValid = $user && (
+            $usePassword
+                ? ($user->password && Hash::check($validated['password'], $user->password))
+                : ($user->pin && Hash::check($validated['pin'], $user->pin))
+        );
+
+        if (!$credentialValid) {
             RateLimiter::hit($throttleKey, 60);
 
             if ($validated['branch_id'] ?? null) {
@@ -61,17 +69,26 @@ class PosController extends Controller
                     'event_type'  => 'LOGIN_FAILED',
                     'severity'    => PosAuditLog::SEVERITY_WARNING,
                     'actor_id'    => $user?->id,
-                    'description' => "Percobaan PIN gagal untuk login: {$validated['login']}",
+                    'description' => "Percobaan login gagal untuk: {$validated['login']}",
                 ]);
             }
 
             return response()->json([
                 'success' => false,
-                'message' => 'Username/Email atau PIN POS tidak valid.',
+                'message' => $usePassword
+                    ? 'Username/Email atau Password tidak valid.'
+                    : 'Username/Email atau PIN POS tidak valid.',
             ], 401);
         }
 
         RateLimiter::clear($throttleKey);
+
+        if (!$user->isBranchManager() && !$user->isSuperAdmin()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Login terminal cabang hanya diperbolehkan untuk Branch Manager atau Super Admin.',
+            ], 403);
+        }
 
         $branches = DB::table('branches')
             ->join('branch_users', 'branches.id', '=', 'branch_users.branch_id')
@@ -265,19 +282,79 @@ class PosController extends Controller
 
     public function openShift(Request $request): JsonResponse
     {
-        $userId = $this->requireAuthenticatedUserId($request);
+        $branchUserId = $this->requireAuthenticatedUserId($request);
         $validated = $request->validate([
             'branch_id'     => 'required|integer|exists:branches,id',
             'starting_cash' => 'required|numeric|min:0',
             'device_id'     => 'nullable|string|max:100',
             'notes'         => 'nullable|string|max:500',
+            'cashier_login' => 'nullable|string|max:120',
+            'cashier_pin'   => 'nullable|string|size:6',
         ]);
 
-        $this->assertUserCanAccessBranch($request->user(), (int) $validated['branch_id']);
+        $branchId = (int) $validated['branch_id'];
+        $this->assertUserCanAccessBranch($request->user(), $branchId);
+
+        $cashier = $request->user();
+        $isCashierSwitch = !empty($validated['cashier_login']) || !empty($validated['cashier_pin']);
+
+        if ($isCashierSwitch) {
+            if (empty($validated['cashier_login']) || empty($validated['cashier_pin'])) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Username/Email dan PIN Kasir (6 digit) wajib diisi.',
+                ], 422);
+            }
+
+            $throttleKey = 'pos-shift-pin:' . Str::lower($validated['cashier_login']) . '|' . $branchId . '|' . $request->ip();
+            if (RateLimiter::tooManyAttempts($throttleKey, 5)) {
+                $seconds = RateLimiter::availableIn($throttleKey);
+                return response()->json([
+                    'success' => false,
+                    'message' => "Terlalu banyak percobaan PIN kasir. Coba lagi dalam {$seconds} detik.",
+                ], 429);
+            }
+
+            $candidate = User::where('is_active', true)
+                ->where(function ($q) use ($validated) {
+                    $q->where('username', $validated['cashier_login'])
+                        ->orWhere('email', $validated['cashier_login']);
+                })
+                ->first();
+
+            if (!$candidate || !$candidate->pin || !Hash::check($validated['cashier_pin'], $candidate->pin)) {
+                RateLimiter::hit($throttleKey, 60);
+                PosAuditLog::record([
+                    'branch_id'   => $branchId,
+                    'event_type'  => 'LOGIN_FAILED',
+                    'severity'    => PosAuditLog::SEVERITY_WARNING,
+                    'actor_id'    => $candidate?->id ?? $branchUserId,
+                    'description' => "Percobaan PIN kasir gagal saat buka shift: {$validated['cashier_login']}",
+                ]);
+
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Username/Email atau PIN Kasir tidak valid.',
+                ], 401);
+            }
+
+            RateLimiter::clear($throttleKey);
+
+            if (!$candidate->canAccessBranch($branchId)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Akun kasir ini tidak memiliki akses pada cabang ini.',
+                ], 403);
+            }
+
+            $cashier = $candidate;
+        }
+
+        $cashierId = (int) $cashier->id;
 
         $existingOpen = DB::table('shifts')
-            ->where('branch_id', $validated['branch_id'])
-            ->where('user_id', $userId)
+            ->where('branch_id', $branchId)
+            ->where('user_id', $cashierId)
             ->where('status', 'OPEN')
             ->first();
 
@@ -291,8 +368,8 @@ class PosController extends Controller
 
         $now = Carbon::now();
         $shiftId = DB::table('shifts')->insertGetId([
-            'branch_id'     => $validated['branch_id'],
-            'user_id'       => $userId,
+            'branch_id'     => $branchId,
+            'user_id'       => $cashierId,
             'device_id'     => $validated['device_id'] ?? null,
             'opened_at'     => $now->format('Y-m-d H:i:s'),
             'starting_cash' => $validated['starting_cash'],
@@ -303,10 +380,10 @@ class PosController extends Controller
         ]);
 
         PosAuditLog::record([
-            'branch_id'   => (int) $validated['branch_id'],
+            'branch_id'   => $branchId,
             'shift_id'    => $shiftId,
             'event_type'  => 'SHIFT_OPENED',
-            'actor_id'    => $userId,
+            'actor_id'    => $cashierId,
             'description' => 'Shift kasir dibuka.',
             'metadata'    => [
                 'starting_cash' => (float) $validated['starting_cash'],
@@ -314,10 +391,34 @@ class PosController extends Controller
             ],
         ]);
 
+        $shiftRow = DB::table('shifts')->where('id', $shiftId)->first();
+
+        if ($isCashierSwitch) {
+            $cashierToken = method_exists($cashier, 'createToken')
+                ? $cashier->createToken('pos-shift-' . $shiftId)->plainTextToken
+                : null;
+
+            return response()->json([
+                'success' => true,
+                'message' => 'Shift kasir berhasil dibuka.',
+                'data'    => [
+                    'shift'         => $shiftRow,
+                    'cashier_token' => $cashierToken,
+                    'cashier'       => [
+                        'id'       => $cashier->id,
+                        'name'     => $cashier->name,
+                        'username' => $cashier->username,
+                        'email'    => $cashier->email,
+                        'role'     => $cashier->role,
+                    ],
+                ],
+            ], 201);
+        }
+
         return response()->json([
             'success' => true,
             'message' => 'Shift kasir berhasil dibuka.',
-            'data'    => DB::table('shifts')->where('id', $shiftId)->first(),
+            'data'    => $shiftRow,
         ], 201);
     }
 
@@ -401,6 +502,12 @@ class PosController extends Controller
 
         if (isset($result['error'])) {
             return response()->json(['success' => false, 'message' => $result['error']], $result['code']);
+        }
+
+        // Revoke token khusus shift kasir (jangan revoke token cabang/device).
+        $currentToken = $request->user()?->currentAccessToken();
+        if ($currentToken && str_starts_with((string) ($currentToken->name ?? ''), 'pos-shift-')) {
+            $currentToken->delete();
         }
 
         return response()->json([
