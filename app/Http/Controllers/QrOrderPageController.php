@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\MenuItem;
 use App\Services\OmnichannelOrderService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -92,7 +93,7 @@ class QrOrderPageController extends Controller
 
         // Katalog & stok bahan baku real-time dari Service terpusat
         $catalog = $branchId > 0
-            ? $this->orderService->getCatalogForBranch($branchId)
+            ? MenuItem::attachCatalogThumbnails($this->orderService->getCatalogForBranch($branchId))
             : ['menus' => [], 'packages' => [], 'ingredient_stocks' => []];
 
         $activeOrder = ($table && $branchId > 0)

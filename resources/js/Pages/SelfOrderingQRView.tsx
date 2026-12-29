@@ -1,12 +1,11 @@
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
-import { Head, Link, router, usePage } from '@inertiajs/react';
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
+import { Head, router, usePage } from '@inertiajs/react';
 import axios from 'axios';
 import {
   ChevronRight,
   Plus,
   Minus,
   Flame,
-  ArrowLeft,
   ShoppingBag,
   QrCode,
   Search,
@@ -24,6 +23,7 @@ import {
   CreditCard,
   Trash2,
   Printer,
+  Check,
 } from 'lucide-react';
 
 declare global {
@@ -51,6 +51,7 @@ interface MenuExtra {
   id: number;
   name: string;
   price: number;
+  thumbnail_url?: string | null;
 }
 
 interface MenuItem {
@@ -67,6 +68,7 @@ interface MenuItem {
   is_in_stock: boolean;
   recipe_needs?: RecipeNeed[];
   extras: MenuExtra[];
+  thumbnail_url?: string | null;
 }
 
 interface MenuPackage {
@@ -79,6 +81,7 @@ interface MenuPackage {
   is_in_stock?: boolean;
   recipe_needs?: RecipeNeed[];
   items: { menu_item_id?: number; code?: string; name: string; qty: number }[];
+  thumbnail_url?: string | null;
 }
 
 interface TableInfo {
@@ -156,6 +159,70 @@ const generateIdempotencyKey = () =>
     ? crypto.randomUUID()
     : `qr-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 
+const STOCK_LIMIT_MESSAGE = 'Jumlah pesanan sudah mencapai batas ketersediaan saat ini.';
+
+/**
+ * Thumbnail reusable untuk menu, paket, dan extra.
+ * Fallback otomatis ke placeholder obsidian-gold bila URL kosong / gagal dimuat.
+ */
+function ThumbnailTile({
+  src,
+  alt,
+  variant,
+  dimmed = false,
+}: {
+  src?: string | null;
+  alt: string;
+  variant: 'menu' | 'package' | 'extra';
+  dimmed?: boolean;
+}) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => setFailed(false), [src]);
+
+  const showImage = Boolean(src && src.trim()) && !failed;
+  const size =
+    variant === 'extra' ? 'w-10 h-10 rounded-xl' : 'w-20 h-20 rounded-2xl';
+  const border =
+    variant === 'package' ? 'border-[#D4AF37]/35' : variant === 'menu' ? 'border-white/10' : 'border-white/10';
+
+  return (
+    <div
+      className={`relative ${size} shrink-0 overflow-hidden border ${border} ${
+        variant === 'package' ? 'bg-gradient-to-br from-[#2a2414] to-[#13131A]' : 'bg-[#1A1A24]'
+      } ${dimmed ? 'grayscale opacity-70' : ''}`}
+    >
+      {showImage ? (
+        <img
+          src={src as string}
+          alt={alt}
+          loading="lazy"
+          decoding="async"
+          onError={() => setFailed(true)}
+          className="w-full h-full object-cover"
+        />
+      ) : (
+        <div className="w-full h-full flex flex-col items-center justify-center text-[#E8C975]" aria-hidden="true">
+          {variant === 'package' ? (
+            <>
+              <Sparkles size={18} />
+              <span className="text-[8px] font-bold mt-1 tracking-[0.18em]">PAKET</span>
+            </>
+          ) : variant === 'menu' ? (
+            <Utensils size={22} />
+          ) : (
+            <Plus size={14} className="text-zinc-500" />
+          )}
+        </div>
+      )}
+      {variant === 'package' && showImage && (
+        <span className="absolute bottom-1 left-1 px-1.5 py-px rounded bg-[#070709]/80 border border-[#D4AF37]/40 text-[8px] font-bold tracking-[0.16em] text-[#E8C975]">
+          COMBO
+        </span>
+      )}
+    </div>
+  );
+}
+
 export default function SelfOrderingQRView({
   branch,
   table,
@@ -209,6 +276,7 @@ export default function SelfOrderingQRView({
   const [customizingMenu, setCustomizingMenu] = useState<MenuItem | null>(null);
   const [tempExtras, setTempExtras] = useState<MenuExtra[]>([]);
   const [tempNote, setTempNote] = useState('');
+  const [wantKitchenNote, setWantKitchenNote] = useState(false);
   const [isCartSheetOpen, setIsCartSheetOpen] = useState(false);
   const [isBillSheetOpen, setIsBillSheetOpen] = useState(false);
   const [payingMidtrans, setPayingMidtrans] = useState(false);
@@ -225,9 +293,28 @@ export default function SelfOrderingQRView({
   const isStaff = Boolean(props?.auth?.user);
   const [updatingTableStatus, setUpdatingTableStatus] = useState(false);
 
+  // Filter kategori sekunder (state UI lokal) & konfirmasi 2-tap batal pesanan
+  const [categoryFilter, setCategoryFilter] = useState<string>('ALL');
+  const [confirmingCancel, setConfirmingCancel] = useState(false);
+
+  // Simpan timeout toast agar toast beruntun tidak saling memotong lebih cepat
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const showToast = useCallback((type: 'success' | 'error', text: string) => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     setToastMessage({ type, text });
-    setTimeout(() => setToastMessage(null), 4500);
+    toastTimerRef.current = setTimeout(() => setToastMessage(null), 4500);
+  }, []);
+
+  const dismissToast = useCallback(() => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    setToastMessage(null);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    };
   }, []);
 
   // =========================================================================
@@ -503,8 +590,8 @@ export default function SelfOrderingQRView({
       showToast(
         'error',
         max === 0
-          ? `Stok "${reason || name}" habis / sudah terpakai semua di keranjang.`
-          : `Stok "${reason || name}" tidak cukup (maks. ${max} porsi untuk pilihan ini).`
+          ? `Stok "${reason || name}" sedang tidak tersedia untuk ditambahkan.`
+          : STOCK_LIMIT_MESSAGE
       );
       return;
     }
@@ -560,12 +647,9 @@ export default function SelfOrderingQRView({
     }
 
     if (delta > 0) {
-      const { max, reason } = getMaxAllowedForLine(target.menu_item_id, cart, uid);
+      const { max } = getMaxAllowedForLine(target.menu_item_id, cart, uid);
       if (max !== null && rawNext > max) {
-        showToast(
-          'error',
-          `Stok "${reason || target.name}" tidak cukup (maks. ${max} porsi).`
-        );
+        showToast('error', STOCK_LIMIT_MESSAGE);
         return;
       }
     }
@@ -775,12 +859,11 @@ export default function SelfOrderingQRView({
         await refreshCatalogAndOrder();
         setCheckoutKey(generateIdempotencyKey());
 
-        const detailText = shortages
-          .map((s) => `${s.menu_name} (${s.message})`)
-          .join(' • ');
+        const affectedNames = Array.from(new Set(shortages.map((s) => s.menu_name).filter(Boolean)));
+        const neutral = 'Stok beberapa menu baru saja berubah. Keranjang telah disesuaikan otomatis.';
         showToast(
           'error',
-          detailText || data.message || 'Stok bahan baku berubah. Keranjang telah disesuaikan.'
+          affectedNames.length > 0 ? `${neutral} (${affectedNames.join(', ')})` : neutral
         );
       } else {
         setCheckoutKey(generateIdempotencyKey());
@@ -841,6 +924,9 @@ export default function SelfOrderingQRView({
     return singleMenus.filter((m) => {
       if (activeTab === 'POPULAR' && !m.is_popular) return false;
       if (activeTab === 'PACKAGES') return false;
+      if (activeTab === 'ALL' && categoryFilter !== 'ALL' && (m.category_name || '') !== categoryFilter) {
+        return false;
+      }
       if (!q) return true;
       return (
         m.name.toLowerCase().includes(q) ||
@@ -848,7 +934,7 @@ export default function SelfOrderingQRView({
         (m.code || '').toLowerCase().includes(q)
       );
     });
-  }, [singleMenus, activeTab, searchQuery]);
+  }, [singleMenus, activeTab, searchQuery, categoryFilter]);
 
   const filteredPackages = useMemo(() => {
     if (activeTab === 'POPULAR') return [];
@@ -856,382 +942,558 @@ export default function SelfOrderingQRView({
     return packages.filter((p) => !q || p.name.toLowerCase().includes(q));
   }, [packages, activeTab, searchQuery]);
 
+
+  // Kategori unik untuk chip filter sekunder (hanya tampil bila > 1 kategori)
+  const menuCategories = useMemo(() => {
+    const set = new Set<string>();
+    for (const m of singleMenus) {
+      const c = (m.category_name || '').trim();
+      if (c) set.add(c);
+    }
+    return Array.from(set);
+  }, [singleMenus]);
+
+  useEffect(() => {
+    if (categoryFilter !== 'ALL' && !menuCategories.includes(categoryFilter)) {
+      setCategoryFilter('ALL');
+    }
+  }, [menuCategories, categoryFilter]);
+
+  // Reset konfirmasi batal setiap kali sheet tagihan ditutup
+  useEffect(() => {
+    if (!isBillSheetOpen) setConfirmingCancel(false);
+  }, [isBillSheetOpen]);
+
+  // Reset toggle & catatan dapur setiap kali sheet customize dibuka/ditutup
+  useEffect(() => {
+    setWantKitchenNote(false);
+    setTempNote('');
+  }, [customizingMenu]);
+
+  const anyOverlayOpen =
+    Boolean(customizingMenu) || isCartSheetOpen || (isBillSheetOpen && Boolean(activeOrder)) || Boolean(receiptData);
+
+  // Kunci scroll background saat sheet/modal terbuka
+  useEffect(() => {
+    if (!anyOverlayOpen) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, [anyOverlayOpen]);
+
+  // Tutup overlay teratas dengan tombol Escape
+  useEffect(() => {
+    if (!anyOverlayOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (receiptData) setReceiptData(null);
+      else if (customizingMenu) setCustomizingMenu(null);
+      else if (isCartSheetOpen) setIsCartSheetOpen(false);
+      else if (isBillSheetOpen) setIsBillSheetOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [anyOverlayOpen, receiptData, customizingMenu, isCartSheetOpen, isBillSheetOpen]);
+
+  // =========================================================================
+  // DESIGN TOKENS (Obsidian Dark Luxury — sinkron dengan LaunchLandingView)
+  // =========================================================================
+  const FOCUS =
+    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4AF37]/60 focus-visible:ring-offset-2 focus-visible:ring-offset-[#070709]';
+  const GOLD_CTA = `bg-gradient-to-b from-[#E8C975] to-[#C9A227] text-[#070709] font-extrabold shadow-[inset_0_1px_0_rgba(255,255,255,0.45),0_10px_30px_-12px_rgba(212,175,55,0.55)] hover:brightness-110 active:scale-[0.99] transition duration-300 motion-reduce:transition-none disabled:opacity-50 disabled:cursor-not-allowed ${FOCUS}`;
+  const ICON_BTN = `inline-flex items-center justify-center w-9 h-9 rounded-full bg-white/[0.06] border border-white/10 text-zinc-300 hover:text-[#F5F2EB] hover:border-[#D4AF37]/40 transition-colors duration-300 ${FOCUS}`;
+  const BADGE = 'inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-[0.14em] px-2 py-0.5 rounded-md border';
+  const B_OK = 'bg-emerald-500/15 border-emerald-400/25 text-emerald-300';
+  const B_WARN = 'bg-amber-500/15 border-amber-400/30 text-amber-300';
+  const B_BAD = 'bg-rose-500/15 border-rose-400/30 text-rose-300';
+  const B_GOLD = 'bg-[#D4AF37]/15 border-[#D4AF37]/30 text-[#E8C975]';
+  const INPUT = `w-full rounded-xl bg-[#1A1A24] border border-white/10 text-sm text-[#F5F2EB] placeholder-zinc-500 focus:outline-none focus:border-[#D4AF37]/60 focus:ring-2 focus:ring-[#D4AF37]/20 transition-colors duration-300`;
+
   const renderKitchenBadge = (status: string) => {
     switch (status) {
       case 'READY':
       case 'SERVED':
-        return (
-          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-            Siap Saji
-          </span>
-        );
+        return <span className={`${BADGE} ${B_OK}`}>Siap Saji</span>;
       case 'COOKING':
       case 'PREPARING':
-        return (
-          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
-            Sedang Dimasak
-          </span>
-        );
+        return <span className={`${BADGE} ${B_WARN}`}>Sedang Dimasak</span>;
       default:
-        return (
-          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
-            Antrean Dapur
-          </span>
-        );
+        return <span className={`${BADGE} ${B_GOLD}`}>Antrean Dapur</span>;
     }
   };
+
+  // Badge stok non-numerik: angka sisa porsi tidak pernah ditampilkan ke pelanggan
+  const renderStockBadge = (serverOut: boolean, remaining: number | null, qtyInCart: number) => {
+    if (serverOut) return <span className={`${BADGE} ${B_BAD}`}>Habis</span>;
+    if (remaining !== null && remaining <= 0) {
+      return (
+        <span className={`${BADGE} ${B_WARN}`}>{qtyInCart > 0 ? 'Maks. di keranjang' : 'Tidak tersedia'}</span>
+      );
+    }
+    if (remaining !== null && remaining <= 5) {
+      return <span className={`${BADGE} ${B_WARN}`}>Stok Terbatas</span>;
+    }
+    return null;
+  };
+
+  const SheetShell = ({
+    labelId,
+    onClose,
+    children,
+    maxH = 'max-h-[90vh]',
+  }: {
+    labelId: string;
+    onClose: () => void;
+    children: React.ReactNode;
+    maxH?: string;
+  }) => (
+    <div className="fixed inset-0 z-50 flex items-end justify-center">
+      <div
+        className="qr-fade absolute inset-0 bg-black/75 backdrop-blur-sm motion-reduce:animate-none"
+        onClick={onClose}
+        aria-hidden="true"
+      />
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={labelId}
+        className={`qr-sheet relative w-full max-w-md ${maxH} flex flex-col bg-[#13131A] border-t border-white/10 rounded-t-3xl shadow-[0_-30px_80px_-20px_rgba(0,0,0,0.9)] overflow-hidden motion-reduce:animate-none`}
+      >
+        <div className="flex justify-center pt-2.5 pb-1 shrink-0" aria-hidden="true">
+          <div className="w-10 h-1 rounded-full bg-white/20" />
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+
+  const scopedStyles = (
+    <style>{`
+      @keyframes qr-slide-up { from { transform: translateY(100%); } to { transform: translateY(0); } }
+      @keyframes qr-fade-in { from { opacity: 0; } to { opacity: 1; } }
+      @keyframes qr-pop { from { opacity: 0; transform: translateY(8px) scale(0.98); } to { opacity: 1; transform: none; } }
+      .qr-sheet { animation: qr-slide-up 0.32s cubic-bezier(0.22, 1, 0.36, 1) both; }
+      .qr-fade { animation: qr-fade-in 0.25s ease-out both; }
+      .qr-pop { animation: qr-pop 0.28s ease-out both; }
+      .qr-no-scrollbar { scrollbar-width: none; -ms-overflow-style: none; }
+      .qr-no-scrollbar::-webkit-scrollbar { display: none; }
+      @media (prefers-reduced-motion: reduce) {
+        .qr-sheet, .qr-fade, .qr-pop { animation: none !important; }
+      }
+      @media print {
+        body * { visibility: hidden; }
+        .qr-print-area, .qr-print-area * { visibility: visible; }
+        .qr-print-area {
+          position: fixed;
+          left: 0;
+          top: 0;
+          width: 80mm;
+          max-width: 100%;
+          margin: 0;
+          padding: 8px;
+          background: #ffffff !important;
+          color: #000000 !important;
+          box-shadow: none !important;
+          border: none !important;
+        }
+        .qr-print-area * {
+          color: #000000 !important;
+          background: transparent !important;
+          border-color: #cbd5e1 !important;
+          box-shadow: none !important;
+          text-shadow: none !important;
+        }
+      }
+    `}</style>
+  );
 
   // Fallback jika QR meja tidak valid
   if (!table) {
     return (
-      <div className="max-w-md mx-auto min-h-screen bg-slate-50 flex flex-col items-center justify-center p-6 text-center font-sans">
+      <div className="min-h-screen bg-[#050507] bg-[radial-gradient(ellipse_at_top,rgba(212,175,55,0.08),transparent_60%)] font-sans">
         <Head title="QR Meja Tidak Ditemukan" />
-        <div className="w-16 h-16 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center mb-4">
-          <QrCode size={32} />
-        </div>
-        <h1 className="text-lg font-extrabold text-slate-900">QR Meja Tidak Valid</h1>
-        <p className="text-xs text-slate-500 mt-1 max-w-xs">
-          Silakan scan ulang stiker QR Code yang tersedia di meja Anda atau hubungi staf restoran kami.
-        </p>
-        {availableTables.length > 0 && (
-          <div className="mt-6 w-full max-w-xs">
-            <label className="block text-[11px] font-bold text-slate-600 mb-1.5">
-              Atau pilih meja Anda secara manual:
-            </label>
-            <select
-              defaultValue=""
-              onChange={(e) => {
-                if (e.target.value) router.visit(`/qr-order/table/${e.target.value}`);
-              }}
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-800"
-            >
-              <option value="" disabled>
-                -- Pilih Nomor Meja --
-              </option>
-              {availableTables.map((t) => (
-                <option key={t.id} value={t.id}>
-                  Meja {t.number} ({t.floor_name})
-                </option>
-              ))}
-            </select>
+        <div className="max-w-md mx-auto min-h-screen bg-[#070709] sm:border-x sm:border-white/[0.06] flex flex-col items-center justify-center p-6 text-center">
+          <div className="relative w-20 h-20 rounded-3xl p-px bg-gradient-to-br from-rose-300/50 via-[#D4AF37]/30 to-transparent mb-6">
+            <div className="w-full h-full rounded-[calc(1.5rem-1px)] bg-[#13131A] flex items-center justify-center text-rose-200">
+              <QrCode size={34} aria-hidden="true" />
+            </div>
           </div>
-        )}
+          <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-[#E8C975]">Dine-In Self Order</p>
+          <h1 className="mt-2 text-xl font-extrabold tracking-tight text-[#F5F2EB]">QR Meja Tidak Valid</h1>
+          <p className="text-sm text-zinc-400 mt-2 max-w-xs leading-relaxed">
+            Silakan scan ulang stiker QR Code yang tersedia di meja Anda atau hubungi staf restoran kami.
+          </p>
+          {availableTables.length > 0 && (
+            <div className="mt-8 w-full max-w-xs text-left">
+              <label htmlFor="qr-manual-table" className="block text-[11px] font-semibold text-zinc-300 mb-2">
+                Atau pilih meja Anda secara manual:
+              </label>
+              <select
+                id="qr-manual-table"
+                defaultValue=""
+                onChange={(e) => {
+                  if (e.target.value) router.visit(`/qr-order/table/${e.target.value}`);
+                }}
+                className={`${INPUT} px-4 py-3 font-semibold ${FOCUS}`}
+              >
+                <option value="" disabled className="bg-[#13131A]">
+                  -- Pilih Nomor Meja --
+                </option>
+                {availableTables.map((t) => (
+                  <option key={t.id} value={t.id} className="bg-[#13131A]">
+                    Meja {t.number} ({t.floor_name})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+        </div>
       </div>
     );
   }
 
+  const isPaid = activeOrder?.status === 'PAID';
+
   return (
-    <div className="max-w-md mx-auto min-h-screen bg-slate-50 text-slate-900 flex flex-col font-sans shadow-2xl relative border-x border-slate-200">
+    <div className="min-h-screen bg-[#050507] bg-[radial-gradient(ellipse_at_top,rgba(212,175,55,0.07),transparent_55%)] font-sans">
       <Head title={`QR Order - Meja ${table.number} (${branch.name})`} />
+      {scopedStyles}
 
-      <style>{`
-        @media print {
-          body * { visibility: hidden; }
-          .qr-print-area, .qr-print-area * { visibility: visible; }
-          .qr-print-area {
-            position: fixed;
-            left: 0;
-            top: 0;
-            width: 80mm;
-            max-width: 100%;
-            margin: 0;
-            padding: 8px;
-            background: #ffffff;
-            box-shadow: none !important;
-            border: none !important;
-          }
-        }
-      `}</style>
-
-      {/* Toast Notification */}
-      {toastMessage && (
-        <div
-          className={`fixed top-4 left-1/2 -translate-x-1/2 z-[60] w-[calc(100%-2rem)] max-w-sm px-4 py-2.5 rounded-xl shadow-lg border text-xs font-semibold flex items-center gap-2 ${
-            toastMessage.type === 'success'
-              ? 'bg-emerald-600 text-white border-emerald-500'
-              : 'bg-rose-600 text-white border-rose-500'
-          }`}
-        >
-          <AlertCircle size={15} className="shrink-0" />
-          <span className="leading-snug">{toastMessage.text}</span>
-        </div>
-      )}
-
-      {/* =====================================================================
-          HEADER MOBILE QR
-         ===================================================================== */}
-      <div className="bg-gradient-to-br from-indigo-600 via-indigo-700 to-slate-900 text-white p-5 pb-6 rounded-b-3xl shadow-lg relative overflow-hidden">
-        <div className="absolute -right-10 -top-10 w-40 h-40 bg-white/10 rounded-full blur-2xl pointer-events-none" />
-
-        <div className="flex justify-between items-center mb-4 relative z-10 gap-2">
-          {props?.auth?.user ? (
-            <Link
-              href="/dashboard"
-              className="p-2 bg-white/15 hover:bg-white/25 rounded-xl text-white transition-colors"
-              title="Kembali ke Backoffice"
-            >
-              <ArrowLeft size={16} />
-            </Link>
-          ) : (
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-indigo-200">
-              <Utensils size={12} /> Dine-In Self Order
+      <div className="max-w-md mx-auto min-h-screen bg-[#070709] text-[#F5F2EB] flex flex-col relative sm:border-x sm:border-white/[0.06] sm:shadow-[0_0_80px_-20px_rgba(0,0,0,0.9)] overflow-x-hidden selection:bg-[#D4AF37]/30">
+        {/* Toast Notification */}
+        {toastMessage && (
+          <div
+            role={toastMessage.type === 'error' ? 'alert' : 'status'}
+            className={`qr-pop fixed top-[max(1rem,env(safe-area-inset-top))] left-1/2 -translate-x-1/2 z-[70] w-[calc(100%-2rem)] max-w-sm pl-4 pr-1.5 py-2 rounded-2xl border bg-[#13131A]/95 backdrop-blur-md shadow-[0_20px_50px_-15px_rgba(0,0,0,0.9)] flex items-start gap-2.5 ${
+              toastMessage.type === 'success' ? 'border-emerald-400/30' : 'border-rose-400/30'
+            }`}
+          >
+            {toastMessage.type === 'success' ? (
+              <CheckCircle2 size={16} className="shrink-0 mt-1.5 text-emerald-300" aria-hidden="true" />
+            ) : (
+              <AlertCircle size={16} className="shrink-0 mt-1.5 text-rose-300" aria-hidden="true" />
+            )}
+            <span className="flex-1 text-xs font-medium leading-snug text-zinc-200 py-1.5 break-words">
+              {toastMessage.text}
             </span>
-          )}
-
-          <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={refreshCatalogAndOrder}
-              title="Refresh Menu & Stok"
-              className="p-1.5 bg-white/15 hover:bg-white/25 rounded-full text-white transition-colors"
+              onClick={dismissToast}
+              aria-label="Tutup notifikasi"
+              className={`shrink-0 w-8 h-8 rounded-full inline-flex items-center justify-center text-zinc-400 hover:text-[#F5F2EB] ${FOCUS}`}
             >
-              <RefreshCw size={13} className={refreshingCatalog ? 'animate-spin' : ''} />
+              <X size={14} aria-hidden="true" />
             </button>
-
-            <div className="flex items-center gap-1.5 bg-white/15 backdrop-blur-md border border-white/25 px-3 py-1.5 rounded-full">
-              <QrCode size={13} className="text-amber-300" />
-              {!isQrLocked && availableTables.length > 1 ? (
-                <select
-                  value={table.id}
-                  onChange={(e) => router.visit(`/qr-order/table/${e.target.value}`)}
-                  className="bg-transparent text-[11px] font-bold text-white focus:outline-none cursor-pointer"
-                >
-                  {availableTables.map((t) => (
-                    <option key={t.id} value={t.id} className="text-slate-900">
-                      MEJA {t.number} • {t.floor_name.toUpperCase()}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <span className="text-[11px] font-extrabold tracking-wide flex items-center gap-1">
-                  MEJA {table.number} • {table.floor_name.toUpperCase()}
-                  {isQrLocked && <Lock size={10} className="text-amber-300" />}
-                </span>
-              )}
-            </div>
           </div>
-        </div>
+        )}
 
-        <div className="relative z-10">
-          <h1 className="text-xl font-extrabold tracking-tight">{branch.name}</h1>
-          <p className="text-xs text-indigo-100 mt-0.5">
-            Pesan & bayar langsung dari <strong>Meja {table.number}</strong>. Pesanan otomatis diproses dapur setelah lunas.
-          </p>
-        </div>
-
-        {/* Search Input */}
-        <div className="relative mt-4 z-10">
-          <Search size={15} className="absolute left-3.5 top-2.5 text-indigo-200" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Cari makanan, minuman, atau paket..."
-            className="w-full pl-9 pr-8 py-2 rounded-xl bg-white/15 border border-white/20 text-xs text-white placeholder-indigo-200 focus:bg-white focus:text-slate-900 focus:placeholder-slate-400 focus:outline-none transition-all"
+        {/* =====================================================================
+            HEADER MOBILE QR
+           ===================================================================== */}
+        <header className="relative overflow-hidden bg-gradient-to-b from-[#0D0D12] to-[#070709] px-5 pt-5 pb-6 border-b border-white/[0.06]">
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-24 -right-24 w-72 h-72 rounded-full bg-[radial-gradient(closest-side,rgba(212,175,55,0.16),transparent)]"
           />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery('')}
-              className="absolute right-3 top-2.5 text-indigo-200 hover:text-slate-700"
-              title="Hapus pencarian"
-            >
-              <X size={14} />
-            </button>
-          )}
-        </div>
-      </div>
 
-      {/* Notifikasi Sukses Bayar */}
-      {(paidBannerOrder || flashSuccess) && (
-        <div className="mx-4 mt-4 p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 flex items-start gap-2.5 shadow-sm">
-          <CheckCircle2 size={17} className="text-emerald-600 shrink-0 mt-0.5" />
-          <div>
-            <p className="font-bold">Pembayaran Berhasil & Pesanan Diproses!</p>
-            <p className="text-[11px] text-emerald-700 mt-0.5">
-              {paidBannerOrder ? `${paidBannerOrder} — ` : ''}Tim dapur sedang menyiapkan hidangan untuk Meja {table.number}.
-            </p>
-          </div>
-        </div>
-      )}
-
-      {/* Panel Khusus Karyawan / Cleaning */}
-      {isStaff && (
-        <div className="mx-4 mt-4 p-3.5 rounded-2xl bg-slate-900 text-white border border-slate-700 shadow-md space-y-2.5">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-extrabold text-amber-400">
-              Mode Karyawan • Meja {table.number}
+          <div className="relative flex justify-between items-center mb-5 gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.18em] text-[#E8C975]">
+              <Utensils size={12} aria-hidden="true" /> Dine-In Self Order
             </span>
-            <span
-              className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
-                table.status === 'AVAILABLE'
-                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                  : table.status === 'CLEANING'
-                    ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
-                    : 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
-              }`}
-            >
-              {table.status}
-            </span>
-          </div>
 
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              disabled={updatingTableStatus || table.status === 'CLEANING'}
-              onClick={() => handleStaffTableStatus('CLEANING')}
-              className="py-2 px-3 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-slate-950 font-extrabold text-[11px] transition-colors"
-            >
-              Perlu Bersihkan
-            </button>
-            <button
-              type="button"
-              disabled={updatingTableStatus || table.status === 'AVAILABLE'}
-              onClick={() => handleStaffTableStatus('AVAILABLE')}
-              className="py-2 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-slate-950 font-extrabold text-[11px] transition-colors"
-            >
-              Meja Bersih (Reset)
-            </button>
-          </div>
-        </div>
-      )}
-
-      {serverErrors.order && (
-        <div className="mx-4 mt-4 p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-700 flex items-center gap-2">
-          <AlertCircle size={16} className="shrink-0" />
-          <span>{serverErrors.order}</span>
-        </div>
-      )}
-
-      {/* Banner Order / Tagihan Aktif Meja */}
-      {activeOrder && (
-        <div className="mx-4 mt-4">
-          <button
-            type="button"
-            onClick={() => setIsBillSheetOpen(true)}
-            className={`w-full p-3.5 rounded-2xl border flex items-center justify-between text-left transition-colors shadow-sm ${
-              activeOrder.status === 'PAID'
-                ? 'bg-emerald-50 hover:bg-emerald-100/80 border-emerald-200'
-                : 'bg-amber-50 hover:bg-amber-100/80 border-amber-200'
-            }`}
-          >
-            <div className="flex items-center gap-3">
-              <div
-                className={`w-9 h-9 rounded-xl text-white flex items-center justify-center shrink-0 ${
-                  activeOrder.status === 'PAID' ? 'bg-emerald-600' : 'bg-amber-500'
-                }`}
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={refreshCatalogAndOrder}
+                aria-label="Refresh menu dan stok"
+                title="Refresh Menu & Stok"
+                className={ICON_BTN}
               >
-                {activeOrder.status === 'PAID' ? <CheckCircle2 size={17} /> : <Receipt size={17} />}
-              </div>
-              <div>
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <span className="text-xs font-extrabold text-slate-900">
-                    {activeOrder.status === 'PENDING'
-                      ? 'Menunggu Pembayaran'
-                      : activeOrder.status === 'PAID'
-                        ? 'Pesanan Lunas & Diproses'
-                        : `Pesanan Meja ${table.number}`}
-                  </span>
-                  <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-black/5 text-slate-700">
-                    {visibleActiveOrderItems.length} item
-                  </span>
-                </div>
-                <p className="text-[11px] text-slate-600 mt-0.5">
-                  {activeOrder.order_number} •{' '}
-                  <strong className="font-mono">{formatRupiah(activeOrder.grand_total)}</strong>
-                </p>
-              </div>
-            </div>
-            <ChevronRight size={16} className="text-slate-500" />
-          </button>
-        </div>
-      )}
+                <RefreshCw
+                  size={14}
+                  aria-hidden="true"
+                  className={refreshingCatalog ? 'animate-spin motion-reduce:animate-none' : ''}
+                />
+              </button>
 
-      {/* =====================================================================
-          CATEGORY FILTER PILLS
-         ===================================================================== */}
-      <div className="px-4 pt-4 pb-2 flex gap-2 overflow-x-auto no-scrollbar">
-        {[
-          { key: 'ALL', label: `Semua (${singleMenus.length + packages.length})` },
-          { key: 'POPULAR', label: 'Favorit' },
-          { key: 'PACKAGES', label: `Paket Hemat (${packages.length})` },
-        ].map((tab) => (
-          <button
-            key={tab.key}
-            type="button"
-            onClick={() => setActiveTab(tab.key as any)}
-            className={`px-3.5 py-1.5 rounded-full text-xs font-bold whitespace-nowrap transition-all ${
-              activeTab === tab.key
-                ? 'bg-indigo-600 text-white shadow-sm shadow-indigo-200'
-                : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-100'
-            }`}
-          >
-            {tab.label}
-          </button>
-        ))}
-      </div>
-
-      {/* =====================================================================
-          DAFTAR PAKET & MENU (SINKRON STOK RESEP)
-         ===================================================================== */}
-      <div className="flex-1 p-4 space-y-3.5 pb-28">
-        {filteredPackages.map((pkg) => {
-          const serverOut =
-            pkg.is_in_stock === false ||
-            (pkg.available_portions !== null &&
-              pkg.available_portions !== undefined &&
-              Number(pkg.available_portions) <= 0);
-          const remaining = getRemainingAddable(pkg.menu_item_id);
-          const cartBlocked = !serverOut && remaining !== null && remaining <= 0;
-          const qtyInCart = cart
-            .filter((c) => c.menu_item_id === pkg.menu_item_id)
-            .reduce((s, c) => s + c.qty, 0);
-
-          return (
-            <div
-              key={`pkg-${pkg.id}`}
-              className={`bg-gradient-to-br from-indigo-50/70 to-white rounded-2xl p-4 border border-indigo-200 shadow-sm flex gap-3.5 items-center transition-opacity ${
-                serverOut ? 'opacity-55' : ''
-              }`}
-            >
-              <div className="w-16 h-16 bg-indigo-600 text-white rounded-2xl flex flex-col items-center justify-center shrink-0 shadow-sm">
-                <Sparkles size={18} />
-                <span className="text-[9px] font-extrabold mt-0.5 tracking-wider">PAKET</span>
-              </div>
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-1.5 flex-wrap mb-0.5">
-                  {serverOut ? (
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200">
-                      Habis
-                    </span>
-                  ) : remaining !== null && remaining === 0 ? (
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-50 text-amber-700 border border-amber-200">
-                      {qtyInCart > 0 ? 'Maks. di keranjang' : 'Stok terpakai'}
-                    </span>
+              <div className="flex items-center gap-1.5 min-w-0 rounded-full p-px bg-gradient-to-r from-[#E8C975]/60 via-[#D4AF37]/25 to-[#B89335]/50">
+                <div className="flex items-center gap-1.5 min-w-0 rounded-full bg-[#13131A] px-3 py-1.5">
+                  <QrCode size={13} className="text-[#E8C975] shrink-0" aria-hidden="true" />
+                  {!isQrLocked && availableTables.length > 1 ? (
+                    <select
+                      value={table.id}
+                      onChange={(e) => router.visit(`/qr-order/table/${e.target.value}`)}
+                      aria-label="Pilih meja"
+                      className={`bg-transparent border-0 p-0 pr-5 text-[11px] font-bold tracking-[0.08em] text-[#F5F2EB] focus:ring-0 cursor-pointer max-w-[160px] truncate rounded ${FOCUS}`}
+                    >
+                      {availableTables.map((t) => (
+                        <option key={t.id} value={t.id} className="bg-[#13131A] text-[#F5F2EB]">
+                          MEJA {t.number} • {t.floor_name.toUpperCase()}
+                        </option>
+                      ))}
+                    </select>
                   ) : (
-                    remaining !== null && (
-                      <span
-                        className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
-                          remaining > 5
-                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                            : 'bg-amber-50 text-amber-700 border-amber-200'
-                        }`}
-                      >
-                        Sisa {remaining}
-                      </span>
-                    )
+                    <span className="text-[11px] font-bold tracking-[0.08em] flex items-center gap-1 truncate">
+                      MEJA <span className="font-mono tabular-nums">{table.number}</span> •{' '}
+                      {table.floor_name.toUpperCase()}
+                      {isQrLocked && <Lock size={10} className="text-[#E8C975] shrink-0" aria-label="Meja terkunci" />}
+                    </span>
                   )}
                 </div>
-                <h3 className="font-bold text-sm text-slate-900 truncate">{pkg.name}</h3>
-                <p className="text-[11px] text-slate-500 line-clamp-2 mt-0.5">
-                  {pkg.items.map((i) => `${i.qty}x ${i.name}`).join(' • ')}
-                </p>
-                <div className="mt-2.5 flex items-center justify-between">
-                  <span className="font-mono font-extrabold text-sm text-indigo-700">
+              </div>
+            </div>
+          </div>
+
+          <div className="relative">
+            <h1 className="text-2xl font-extrabold tracking-tight text-[#F5F2EB] break-words">{branch.name}</h1>
+            <p className="text-[13px] text-zinc-400 mt-1 leading-relaxed">
+              Pesan & bayar langsung dari <strong className="text-zinc-200">Meja {table.number}</strong>. Pesanan
+              otomatis masuk dapur setelah lunas.
+            </p>
+          </div>
+
+          {/* Search Input */}
+          <div className="relative mt-5">
+            <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-500 pointer-events-none" aria-hidden="true" />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Cari makanan, minuman, atau paket..."
+              aria-label="Cari menu"
+              className={`${INPUT} pl-10 pr-11 py-3 [&::-webkit-search-cancel-button]:hidden`}
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Hapus pencarian"
+                className={`absolute right-1.5 top-1/2 -translate-y-1/2 w-9 h-9 rounded-lg inline-flex items-center justify-center text-zinc-400 hover:text-[#F5F2EB] ${FOCUS}`}
+              >
+                <X size={15} aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        </header>
+
+        {/* Notifikasi Sukses Bayar */}
+        {(paidBannerOrder || flashSuccess) && (
+          <div className="mx-4 mt-4 p-3.5 rounded-2xl bg-emerald-500/[0.08] border border-emerald-400/25 flex items-start gap-3">
+            <CheckCircle2 size={18} className="text-emerald-300 shrink-0 mt-0.5" aria-hidden="true" />
+            <div className="min-w-0">
+              <p className="text-sm font-bold text-emerald-200">Pembayaran Berhasil & Pesanan Diproses!</p>
+              <p className="text-xs text-zinc-300 mt-0.5">
+                {paidBannerOrder && <span className="font-mono tabular-nums text-emerald-300">{paidBannerOrder} — </span>}
+                Tim dapur sedang menyiapkan hidangan untuk Meja {table.number}.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* Panel Khusus Karyawan / Cleaning */}
+        {isStaff && (
+          <div className="mx-4 mt-4 p-3 rounded-2xl bg-[#0D0D12] border border-white/[0.08] space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-bold uppercase tracking-[0.18em] text-[#E8C975]">
+                Mode Staff • Meja <span className="font-mono tabular-nums">{table.number}</span>
+              </span>
+              <span
+                className={`${BADGE} ${
+                  table.status === 'AVAILABLE' ? B_OK : table.status === 'CLEANING' ? B_WARN : B_BAD
+                }`}
+              >
+                {table.status}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                disabled={updatingTableStatus || table.status === 'CLEANING'}
+                onClick={() => handleStaffTableStatus('CLEANING')}
+                className={`min-h-[40px] px-3 rounded-xl border ${B_WARN} hover:bg-amber-500/25 disabled:opacity-40 font-bold text-[11px] transition-colors ${FOCUS}`}
+              >
+                Perlu Bersihkan
+              </button>
+              <button
+                type="button"
+                disabled={updatingTableStatus || table.status === 'AVAILABLE'}
+                onClick={() => handleStaffTableStatus('AVAILABLE')}
+                className={`min-h-[40px] px-3 rounded-xl border ${B_OK} hover:bg-emerald-500/25 disabled:opacity-40 font-bold text-[11px] transition-colors ${FOCUS}`}
+              >
+                Meja Bersih (Reset)
+              </button>
+            </div>
+          </div>
+        )}
+
+        {serverErrors.order && (
+          <div role="alert" className="mx-4 mt-4 p-3.5 rounded-2xl bg-rose-500/[0.08] border border-rose-400/30 text-sm text-rose-200 flex items-start gap-2.5">
+            <AlertCircle size={16} className="shrink-0 mt-0.5 text-rose-300" aria-hidden="true" />
+            <span>{serverErrors.order}</span>
+          </div>
+        )}
+
+        {/* Banner Order / Tagihan Aktif Meja */}
+        {activeOrder && (
+          <div className="mx-4 mt-4">
+            <button
+              type="button"
+              onClick={() => setIsBillSheetOpen(true)}
+              className={`w-full p-3.5 rounded-2xl border flex items-center justify-between gap-3 text-left transition-colors duration-300 ${FOCUS} ${
+                isPaid
+                  ? 'bg-emerald-500/[0.07] hover:bg-emerald-500/[0.12] border-emerald-400/25'
+                  : 'bg-[#D4AF37]/[0.07] hover:bg-[#D4AF37]/[0.12] border-[#D4AF37]/35'
+              }`}
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <div
+                  className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
+                    isPaid ? B_OK : B_GOLD
+                  }`}
+                >
+                  {isPaid ? <CheckCircle2 size={18} aria-hidden="true" /> : <Receipt size={18} aria-hidden="true" />}
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-sm font-bold text-[#F5F2EB]">
+                      {activeOrder.status === 'PENDING'
+                        ? 'Menunggu Pembayaran'
+                        : isPaid
+                          ? 'Pesanan Lunas & Diproses'
+                          : `Pesanan Meja ${table.number}`}
+                    </span>
+                    <span className="text-[10px] font-mono tabular-nums font-bold px-1.5 py-0.5 rounded bg-white/[0.06] text-zinc-300">
+                      {visibleActiveOrderItems.length} item
+                    </span>
+                  </div>
+                  <p className="text-xs text-zinc-400 mt-0.5 truncate">
+                    <span className="font-mono tabular-nums">{activeOrder.order_number}</span> •{' '}
+                    <strong className={`font-mono tabular-nums ${isPaid ? 'text-emerald-300' : 'text-[#E8C975]'}`}>
+                      {formatRupiah(activeOrder.grand_total)}
+                    </strong>
+                  </p>
+                </div>
+              </div>
+              <ChevronRight size={18} className="text-zinc-400 shrink-0" aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
+        {/* =====================================================================
+            STICKY FILTER BAR
+           ===================================================================== */}
+        <div className="sticky top-0 z-20 mt-4 bg-[#070709]/90 backdrop-blur-md border-b border-white/[0.06]">
+          <div className="px-4 py-3 flex gap-2 overflow-x-auto qr-no-scrollbar" role="group" aria-label="Filter menu">
+            {(
+              [
+                { key: 'ALL', label: 'Semua', count: singleMenus.length + packages.length },
+                { key: 'POPULAR', label: 'Favorit', count: null },
+                { key: 'PACKAGES', label: 'Paket Hemat', count: packages.length },
+              ] as { key: 'ALL' | 'POPULAR' | 'PACKAGES'; label: string; count: number | null }[]
+            ).map((tab) => {
+              const active = activeTab === tab.key;
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setActiveTab(tab.key)}
+                  className={`min-h-[36px] px-4 rounded-full text-xs font-bold whitespace-nowrap transition-colors duration-300 ${FOCUS} ${
+                    active
+                      ? 'bg-gradient-to-b from-[#E8C975] to-[#C9A227] text-[#070709]'
+                      : 'bg-[#1A1A24] text-zinc-300 border border-white/[0.08] hover:text-[#F5F2EB]'
+                  }`}
+                >
+                  {tab.label}
+                  {tab.count !== null && (
+                    <span className={`ml-1 font-mono tabular-nums ${active ? 'text-[#070709]/70' : 'text-zinc-500'}`}>
+                      {tab.count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {activeTab === 'ALL' && menuCategories.length > 1 && (
+            <div className="px-4 pb-2.5 -mt-0.5 flex gap-1.5 overflow-x-auto qr-no-scrollbar" role="group" aria-label="Filter kategori">
+              {['ALL', ...menuCategories].map((c) => {
+                const active = categoryFilter === c;
+                return (
+                  <button
+                    key={c}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setCategoryFilter(c)}
+                    className={`min-h-[30px] px-3 rounded-full text-[11px] font-semibold whitespace-nowrap border transition-colors duration-300 ${FOCUS} ${
+                      active
+                        ? 'border-[#D4AF37]/50 bg-[#D4AF37]/15 text-[#E8C975]'
+                        : 'border-white/[0.06] text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {c === 'ALL' ? 'Semua Kategori' : c}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* =====================================================================
+            DAFTAR PAKET & MENU (SINKRON STOK RESEP)
+           ===================================================================== */}
+        <main className={`flex-1 p-4 space-y-3 ${cartCount > 0 ? 'pb-36' : 'pb-10'}`}>
+          {filteredPackages.map((pkg) => {
+            const serverOut =
+              pkg.is_in_stock === false ||
+              (pkg.available_portions !== null &&
+                pkg.available_portions !== undefined &&
+                Number(pkg.available_portions) <= 0);
+            const remaining = getRemainingAddable(pkg.menu_item_id);
+            const cartBlocked = !serverOut && remaining !== null && remaining <= 0;
+            const qtyInCart = cart
+              .filter((c) => c.menu_item_id === pkg.menu_item_id)
+              .reduce((s, c) => s + c.qty, 0);
+
+            return (
+              <article
+                key={`pkg-${pkg.id}`}
+                className={`relative overflow-hidden rounded-2xl p-4 bg-[#0D0D12] border border-[#D4AF37]/30 shadow-[inset_0_1px_0_rgba(232,201,117,0.12)] transition-opacity ${
+                  serverOut ? 'opacity-60 grayscale-[60%]' : ''
+                }`}
+              >
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute -top-16 -right-16 w-40 h-40 rounded-full bg-[radial-gradient(closest-side,rgba(212,175,55,0.14),transparent)]"
+                />
+                <div className="relative flex gap-3.5">
+                  <ThumbnailTile src={pkg.thumbnail_url} alt={pkg.name} variant="package" dimmed={serverOut} />
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap mb-1">
+                      <span className={`${BADGE} ${B_GOLD}`}>Combo Package</span>
+                      {renderStockBadge(serverOut, remaining, qtyInCart)}
+                    </div>
+                    <h3 className="font-bold text-[15px] leading-snug text-[#F5F2EB] line-clamp-2 break-words">{pkg.name}</h3>
+                    <ul className="mt-1.5 space-y-0.5">
+                      {pkg.items.map((i, idx) => (
+                        <li key={`${pkg.id}-${idx}`} className="flex items-start gap-1.5 text-xs text-zinc-300">
+                          <span className="mt-1.5 w-1 h-1 rounded-full bg-[#D4AF37] shrink-0" aria-hidden="true" />
+                          <span className="min-w-0 break-words">
+                            <span className="font-mono tabular-nums text-zinc-400">{i.qty}x</span> {i.name}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+                <div className="relative mt-3.5 pt-3 border-t border-white/[0.06] flex items-center justify-between gap-3">
+                  <span className="font-mono tabular-nums font-extrabold text-base text-[#E8C975]">
                     {formatRupiah(pkg.price ?? pkg.package_price ?? 0)}
                   </span>
                   {serverOut ? (
-                    <span className="px-3 py-1 bg-slate-100 text-slate-400 font-bold text-[11px] rounded-xl">
+                    <span className="min-h-[38px] inline-flex items-center px-3.5 rounded-xl bg-white/[0.04] border border-white/[0.06] text-zinc-500 font-bold text-xs">
                       Stok Habis
                     </span>
                   ) : (
@@ -1239,672 +1501,734 @@ export default function SelfOrderingQRView({
                       type="button"
                       disabled={cartBlocked}
                       onClick={() => addPackageToCart(pkg)}
-                      className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-500 text-white font-bold text-xs rounded-xl flex items-center gap-1 shadow-sm active:scale-95 transition-transform"
+                      className={`min-h-[38px] px-4 rounded-xl text-xs inline-flex items-center gap-1.5 ${GOLD_CTA} disabled:!bg-none disabled:bg-[#1A1A24] disabled:text-zinc-500 disabled:shadow-none`}
                     >
-                      <Plus size={14} />
-                      <span>{qtyInCart > 0 ? `Tambah (${qtyInCart})` : 'Tambah'}</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-            </div>
-          );
-        })}
-
-        {filteredMenus.map((item) => {
-          const serverOut =
-            !item.is_in_stock ||
-            (item.available_portions !== null && Number(item.available_portions) <= 0);
-          const remaining = getRemainingAddable(item.id);
-          const cartBlocked = !serverOut && remaining !== null && remaining <= 0;
-          const qtyInCart = cart
-            .filter((c) => c.menu_item_id === item.id)
-            .reduce((s, c) => s + c.qty, 0);
-
-          return (
-            <div
-              key={item.id}
-              className={`bg-white rounded-2xl p-4 border border-slate-200 shadow-sm flex gap-3.5 items-center transition-opacity ${
-                serverOut ? 'opacity-55' : ''
-              }`}
-            >
-              <div className="w-16 h-16 bg-indigo-50 text-indigo-600 rounded-2xl flex items-center justify-center shrink-0">
-                <Utensils size={22} />
-              </div>
-
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-1.5 flex-wrap mb-1">
-                  {item.is_popular && (
-                    <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md">
-                      <Flame size={11} /> REKOMENDASI
-                    </span>
-                  )}
-                  {serverOut ? (
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200">
-                      Habis
-                    </span>
-                  ) : remaining !== null && remaining === 0 ? (
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-50 text-amber-700 border border-amber-200">
-                      {qtyInCart > 0 ? 'Maks. di keranjang' : 'Stok terpakai'}
-                    </span>
-                  ) : (
-                    remaining !== null && (
-                      <span
-                        className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
-                          remaining > 5
-                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
-                            : 'bg-amber-50 text-amber-700 border-amber-200'
-                        }`}
-                      >
-                        Sisa {remaining} porsi
+                      <Plus size={14} aria-hidden="true" />
+                      <span>
+                        {qtyInCart > 0 ? (
+                          <>
+                            Tambah (<span className="font-mono tabular-nums">{qtyInCart}</span>)
+                          </>
+                        ) : (
+                          'Tambah'
+                        )}
                       </span>
-                    )
-                  )}
-                </div>
-
-                <h3 className="font-bold text-sm text-slate-900 truncate">{item.name}</h3>
-                <p className="text-[11px] text-slate-500 line-clamp-1 mt-0.5">
-                  {item.description}
-                </p>
-
-                <div className="mt-2.5 flex items-center justify-between">
-                  <span className="font-mono font-extrabold text-sm text-indigo-600">
-                    {formatRupiah(item.price ?? item.selling_price ?? 0)}
-                  </span>
-
-                  {serverOut ? (
-                    <span className="px-3 py-1 bg-slate-100 text-slate-400 font-bold text-[11px] rounded-xl">
-                      Stok Habis
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      disabled={cartBlocked}
-                      onClick={() => handleSelectMenu(item)}
-                      className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-200 disabled:text-slate-500 text-white font-bold text-xs rounded-xl flex items-center gap-1 shadow-sm active:scale-95 transition-transform"
-                    >
-                      <Plus size={14} />
-                      <span>{qtyInCart > 0 ? `Tambah (${qtyInCart})` : 'Pesan'}</span>
                     </button>
                   )}
                 </div>
-              </div>
-            </div>
-          );
-        })}
+              </article>
+            );
+          })}
 
-        {filteredMenus.length === 0 && filteredPackages.length === 0 && (
-          <div className="text-center py-12 text-slate-400">
-            <ShoppingBag size={30} className="mx-auto mb-2 opacity-40" />
-            <p className="text-xs font-semibold">Menu tidak ditemukan</p>
-            <p className="text-[11px] mt-0.5">Coba kata kunci pencarian lain</p>
+          {filteredMenus.map((item) => {
+            const serverOut =
+              !item.is_in_stock ||
+              (item.available_portions !== null && Number(item.available_portions) <= 0);
+            const remaining = getRemainingAddable(item.id);
+            const cartBlocked = !serverOut && remaining !== null && remaining <= 0;
+            const qtyInCart = cart
+              .filter((c) => c.menu_item_id === item.id)
+              .reduce((s, c) => s + c.qty, 0);
+
+            return (
+              <article
+                key={item.id}
+                className={`rounded-2xl p-4 bg-[#0D0D12] border border-white/[0.08] hover:border-[#D4AF37]/25 transition-colors duration-300 flex gap-3.5 ${
+                  serverOut ? 'opacity-60' : ''
+                }`}
+              >
+                <ThumbnailTile src={item.thumbnail_url} alt={item.name} variant="menu" dimmed={serverOut} />
+
+                <div className="flex-1 min-w-0">
+                  <div className="flex items-center gap-1.5 flex-wrap mb-1">
+                    {item.is_popular && (
+                      <span className={`${BADGE} ${B_GOLD}`}>
+                        <Flame size={11} aria-hidden="true" /> Rekomendasi
+                      </span>
+                    )}
+                    {renderStockBadge(serverOut, remaining, qtyInCart)}
+                  </div>
+
+                  <h3 className="font-bold text-[15px] leading-snug text-[#F5F2EB] line-clamp-2 break-words">{item.name}</h3>
+                  {item.description && (
+                    <p className="text-xs text-zinc-400 line-clamp-2 mt-0.5 leading-relaxed">{item.description}</p>
+                  )}
+
+                  <div className="mt-3 flex items-center justify-between gap-2">
+                    <span className="font-mono tabular-nums font-extrabold text-[15px] text-[#F5F2EB]">
+                      {formatRupiah(item.price ?? item.selling_price ?? 0)}
+                    </span>
+
+                    {serverOut ? (
+                      <span className="min-h-[38px] inline-flex items-center px-3.5 rounded-xl bg-white/[0.04] border border-white/[0.06] text-zinc-500 font-bold text-xs">
+                        Stok Habis
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={cartBlocked}
+                        onClick={() => handleSelectMenu(item)}
+                        className={`min-h-[38px] px-4 rounded-xl text-xs inline-flex items-center gap-1.5 ${GOLD_CTA} disabled:!bg-none disabled:bg-[#1A1A24] disabled:text-zinc-500 disabled:shadow-none`}
+                      >
+                        <Plus size={14} aria-hidden="true" />
+                        <span>
+                          {qtyInCart > 0 ? (
+                            <>
+                              Tambah (<span className="font-mono tabular-nums">{qtyInCart}</span>)
+                            </>
+                          ) : (
+                            'Pesan'
+                          )}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+
+          {filteredMenus.length === 0 && filteredPackages.length === 0 && (
+            <div className="rounded-2xl bg-[#0D0D12] border border-white/[0.08] text-center px-6 py-12">
+              <div className="w-14 h-14 mx-auto rounded-2xl bg-[#1A1A24] border border-white/10 flex items-center justify-center text-zinc-500 mb-4">
+                <ShoppingBag size={24} aria-hidden="true" />
+              </div>
+              <p className="text-sm font-bold text-[#F5F2EB]">Menu tidak ditemukan</p>
+              <p className="text-xs text-zinc-400 mt-1">Coba kata kunci atau filter lain.</p>
+              {(searchQuery || categoryFilter !== 'ALL' || activeTab !== 'ALL') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setCategoryFilter('ALL');
+                    setActiveTab('ALL');
+                  }}
+                  className={`mt-5 min-h-[38px] px-4 rounded-xl border border-[#D4AF37]/40 text-[#E8C975] text-xs font-bold hover:bg-[#D4AF37]/10 transition-colors ${FOCUS}`}
+                >
+                  Reset Pencarian
+                </button>
+              )}
+            </div>
+          )}
+        </main>
+
+        {/* =====================================================================
+            FLOATING ORDER BAR (BAWAH)
+           ===================================================================== */}
+        {cartCount > 0 && (
+          <div className="fixed bottom-0 left-0 right-0 z-30 max-w-md mx-auto px-4 pt-8 pb-[max(1rem,env(safe-area-inset-bottom))] bg-gradient-to-t from-[#070709] via-[#070709]/95 to-transparent pointer-events-none">
+            <button
+              type="button"
+              onClick={() => setIsCartSheetOpen(true)}
+              className={`pointer-events-auto w-full min-h-[56px] px-3.5 rounded-2xl text-sm flex items-center justify-between gap-3 ${GOLD_CTA}`}
+            >
+              <span className="flex items-center gap-2.5 min-w-0">
+                <span className="min-w-[28px] h-7 px-1.5 rounded-full bg-[#070709] text-[#E8C975] flex items-center justify-center font-mono tabular-nums text-xs font-extrabold">
+                  {cartCount}
+                </span>
+                <span className="truncate">Lihat Keranjang & Bayar</span>
+              </span>
+              <span className="flex items-center gap-1 shrink-0">
+                <span className="font-mono tabular-nums font-extrabold">{formatRupiah(cartGrandTotal)}</span>
+                <ChevronRight size={18} aria-hidden="true" />
+              </span>
+            </button>
           </div>
         )}
-      </div>
 
-      {/* =====================================================================
-          FLOATING ORDER BAR (BAWAH)
-         ===================================================================== */}
-      {cartCount > 0 && (
-        <div className="fixed bottom-0 left-0 right-0 max-w-md mx-auto p-4 bg-white/95 backdrop-blur-md border-t border-slate-200 z-30">
-          <button
-            type="button"
-            onClick={() => setIsCartSheetOpen(true)}
-            className="w-full bg-indigo-600 hover:bg-indigo-700 text-white p-3.5 rounded-2xl font-bold text-xs flex items-center justify-between shadow-lg shadow-indigo-600/30 active:scale-[0.99] transition-transform"
-          >
-            <div className="flex items-center gap-2.5">
-              <span className="w-6 h-6 bg-white/20 rounded-full flex items-center justify-center font-mono text-xs font-extrabold">
-                {cartCount}
-              </span>
-              <span>Lihat Keranjang & Bayar</span>
-            </div>
-            <div className="flex items-center gap-1">
-              <span className="font-mono text-sm font-extrabold">
-                {formatRupiah(cartGrandTotal)}
-              </span>
-              <ChevronRight size={16} />
-            </div>
-          </button>
-        </div>
-      )}
+        {/* =====================================================================
+            BOTTOM SHEET 1: CUSTOMIZE EXTRAS & CATATAN MENU
+           ===================================================================== */}
+        {customizingMenu &&
+          SheetShell({
+            labelId: 'qr-sheet-customize',
+            onClose: () => setCustomizingMenu(null),
+            children: (
+              <>
+                <div className="px-5 pb-4 pt-1 border-b border-white/[0.08] flex items-start justify-between gap-3 shrink-0">
+                  <div className="min-w-0">
+                    <h3 id="qr-sheet-customize" className="font-bold text-base text-[#F5F2EB] break-words">
+                      {customizingMenu.name}
+                    </h3>
+                    <p className="text-sm font-mono tabular-nums font-bold text-[#E8C975] mt-0.5">
+                      {formatRupiah(customizingMenu.price ?? customizingMenu.selling_price ?? 0)}
+                    </p>
+                  </div>
+                  <button type="button" onClick={() => setCustomizingMenu(null)} aria-label="Tutup" className={ICON_BTN}>
+                    <X size={16} aria-hidden="true" />
+                  </button>
+                </div>
 
-      {/* =====================================================================
-          BOTTOM SHEET 1: CUSTOMIZE EXTRAS & CATATAN MENU
-         ===================================================================== */}
-      {customizingMenu && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 backdrop-blur-xs">
-          <div className="w-full max-w-md bg-white rounded-t-3xl shadow-2xl overflow-hidden animate-in slide-in-from-bottom duration-200">
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-              <div>
-                <h3 className="font-bold text-sm text-slate-900">{customizingMenu.name}</h3>
-                <p className="text-xs font-mono font-bold text-indigo-600">
-                  {formatRupiah(customizingMenu.price ?? customizingMenu.selling_price ?? 0)}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setCustomizingMenu(null)}
-                className="p-1.5 rounded-full bg-slate-100 text-slate-500 hover:text-slate-800"
-              >
-                <X size={16} />
-              </button>
-            </div>
+                <div className="p-5 space-y-5 overflow-y-auto overscroll-contain flex-1">
+                  <fieldset>
+                    <legend className="text-[10px] font-bold uppercase tracking-[0.18em] text-zinc-400 mb-2.5">
+                      Tambahan / Topping (Opsional)
+                    </legend>
+                    <div className="space-y-2">
+                      {customizingMenu.extras.map((ext) => {
+                        const checked = tempExtras.some((e) => e.id === ext.id);
+                        return (
+                          <label
+                            key={ext.id}
+                            className={`flex items-center justify-between gap-3 min-h-[52px] px-3.5 rounded-xl border cursor-pointer transition-colors duration-300 focus-within:ring-2 focus-within:ring-[#D4AF37]/60 ${
+                              checked
+                                ? 'bg-[#D4AF37]/10 border-[#D4AF37]/50'
+                                : 'bg-[#1A1A24] border-white/[0.08] hover:border-white/20'
+                            }`}
+                          >
+                            <span className="flex items-center gap-3 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  if (e.target.checked) {
+                                    setTempExtras([...tempExtras, ext]);
+                                  } else {
+                                    setTempExtras(tempExtras.filter((x) => x.id !== ext.id));
+                                  }
+                                }}
+                                className="sr-only"
+                              />
+                              <span
+                                aria-hidden="true"
+                                className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 ${
+                                  checked ? 'bg-[#E8C975] border-[#E8C975] text-[#070709]' : 'border-white/25'
+                                }`}
+                              >
+                                {checked && <Check size={13} strokeWidth={3} />}
+                              </span>
+                              {ext.thumbnail_url && (
+                                <ThumbnailTile src={ext.thumbnail_url} alt={ext.name} variant="extra" />
+                              )}
+                              <span className="text-sm font-semibold text-zinc-200 break-words">{ext.name}</span>
+                            </span>
+                            <span className="font-mono tabular-nums text-sm font-bold text-[#E8C975] shrink-0">
+                              +{formatRupiah(ext.price)}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </fieldset>
 
-            <div className="p-5 space-y-4 max-h-[65vh] overflow-y-auto text-xs">
-              <div>
-                <label className="block font-bold text-slate-700 mb-2">
-                  Tambahan / Topping (Opsional)
-                </label>
-                <div className="space-y-2">
-                  {customizingMenu.extras.map((ext) => {
-                    const checked = tempExtras.some((e) => e.id === ext.id);
-                    return (
-                      <label
-                        key={ext.id}
-                        className={`flex items-center justify-between p-3 rounded-xl border cursor-pointer transition-colors ${
-                          checked
-                            ? 'bg-indigo-50/70 border-indigo-400'
-                            : 'border-slate-200 hover:bg-slate-50'
+                  <div className="space-y-2.5">
+                    <label
+                      className={`flex items-center gap-3 min-h-[52px] px-3.5 rounded-xl border cursor-pointer transition-colors duration-300 focus-within:ring-2 focus-within:ring-[#D4AF37]/60 ${
+                        wantKitchenNote
+                          ? 'bg-[#D4AF37]/10 border-[#D4AF37]/50'
+                          : 'bg-[#1A1A24] border-white/[0.08] hover:border-white/20'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={wantKitchenNote}
+                        onChange={(e) => {
+                          setWantKitchenNote(e.target.checked);
+                          if (!e.target.checked) setTempNote('');
+                        }}
+                        className="sr-only"
+                      />
+                      <span
+                        aria-hidden="true"
+                        className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 ${
+                          wantKitchenNote ? 'bg-[#E8C975] border-[#E8C975] text-[#070709]' : 'border-white/25'
                         }`}
                       >
-                        <div className="flex items-center gap-2.5">
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={(e) => {
-                              if (e.target.checked) {
-                                setTempExtras([...tempExtras, ext]);
-                              } else {
-                                setTempExtras(tempExtras.filter((x) => x.id !== ext.id));
-                              }
-                            }}
-                            className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                          />
-                          <span className="font-semibold text-slate-800">{ext.name}</span>
-                        </div>
-                        <span className="font-mono font-bold text-indigo-600">
-                          +{formatRupiah(ext.price)}
-                        </span>
-                      </label>
-                    );
-                  })}
-                </div>
-              </div>
+                        {wantKitchenNote && <Check size={13} strokeWidth={3} />}
+                      </span>
+                      <span className="text-sm font-semibold text-zinc-200">
+                        Tambahkan catatan khusus untuk dapur (opsional)
+                      </span>
+                    </label>
 
-              <div>
-                <label className="block font-bold text-slate-700 mb-1.5">
-                  Catatan Khusus untuk Dapur
-                </label>
-                <input
-                  type="text"
-                  value={tempNote}
-                  onChange={(e) => setTempNote(e.target.value)}
-                  placeholder="Contoh: Tidak pedas, es sedikit, tanpa bawang..."
-                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:border-indigo-500"
-                />
-              </div>
-            </div>
-
-            <div className="p-4 bg-slate-50 border-t border-slate-200">
-              <button
-                type="button"
-                onClick={() => {
-                  addToCart(
-                    customizingMenu.id,
-                    customizingMenu.name,
-                    Number(customizingMenu.price ?? customizingMenu.selling_price ?? 0),
-                    tempExtras,
-                    tempNote
-                  );
-                  setCustomizingMenu(null);
-                }}
-                className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-2xl shadow-md shadow-indigo-200"
-              >
-                Tambahkan ke Keranjang
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* =====================================================================
-          BOTTOM SHEET 2: KERANJANG & BAYAR SEKARANG (PAY-FIRST)
-         ===================================================================== */}
-      {isCartSheetOpen && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 backdrop-blur-xs">
-          <form
-            onSubmit={handlePayNow}
-            className="w-full max-w-md bg-white rounded-t-3xl shadow-2xl overflow-hidden max-h-[90vh] flex flex-col"
-          >
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between shrink-0">
-              <div>
-                <h3 className="font-bold text-sm text-slate-900">Konfirmasi & Bayar Pesanan</h3>
-                <p className="text-[11px] text-slate-500">
-                  Meja {table.number} ({table.floor_name})
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setIsCartSheetOpen(false)}
-                className="p-1.5 rounded-full bg-slate-100 text-slate-500 hover:text-slate-800"
-              >
-                <X size={16} />
-              </button>
-            </div>
-
-            <div className="p-5 overflow-y-auto space-y-4 flex-1 text-xs">
-              <div>
-                <label className="block font-bold text-slate-700 mb-1.5">
-                  Nama Pemesan (Opsional)
-                </label>
-                <div className="relative">
-                  <User size={14} className="absolute left-3.5 top-3 text-slate-400" />
-                  <input
-                    type="text"
-                    value={customerName}
-                    onChange={(e) => setCustomerName(e.target.value)}
-                    placeholder={`Contoh: Budi / Meja ${table.number}`}
-                    className="w-full pl-9 pr-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:border-indigo-500"
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-3 divide-y divide-slate-100">
-                {cart.map((item) => {
-                  const unitTotal = getItemUnitTotal(item);
-                  const { max } = getMaxAllowedForLine(item.menu_item_id, cart, item.uid);
-                  const atMax = max !== null && item.qty >= max;
-
-                  return (
-                    <div key={item.uid} className="pt-3 first:pt-0">
-                      <div className="flex justify-between items-start gap-2">
-                        <div className="min-w-0">
-                          <h4 className="font-bold text-slate-900">{item.name}</h4>
-                          {item.extras.length > 0 && (
-                            <p className="text-[11px] text-slate-500">
-                              + {item.extras.map((e) => e.name).join(', ')}
-                            </p>
-                          )}
-                          {item.note && (
-                            <p className="text-[11px] text-indigo-600 italic mt-0.5">
-                              "{item.note}"
-                            </p>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <span className="font-mono font-bold text-slate-900">
-                            {formatRupiah(unitTotal * item.qty)}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => removeCartItem(item.uid)}
-                            title="Hapus item"
-                            className="p-1 text-slate-400 hover:text-rose-600"
-                          >
-                            <Trash2 size={13} />
-                          </button>
-                        </div>
+                    {wantKitchenNote && (
+                      <div className="qr-pop">
+                        <label htmlFor="qr-temp-note" className="sr-only">
+                          Catatan Khusus untuk Dapur
+                        </label>
+                        <input
+                          id="qr-temp-note"
+                          type="text"
+                          value={tempNote}
+                          maxLength={150}
+                          onChange={(e) => setTempNote(e.target.value)}
+                          placeholder="Contoh: tidak pedas, es sedikit, tanpa bawang"
+                          className={`${INPUT} px-3.5 py-3`}
+                        />
+                        <p className="mt-1.5 text-right text-[11px] text-zinc-500 font-mono tabular-nums">
+                          {tempNote.length}/150
+                        </p>
                       </div>
-
-                      <div className="flex items-center justify-between mt-2">
-                        <span className="font-mono text-[11px] text-slate-400">
-                          {formatRupiah(unitTotal)} / porsi
-                          {max !== null && max <= 5 && (
-                            <span className="ml-1.5 text-amber-600 font-semibold">
-                              (maks. {max})
-                            </span>
-                          )}
-                        </span>
-                        <div className="flex items-center gap-2.5 bg-slate-100 rounded-xl px-2.5 py-1">
-                          <button
-                            type="button"
-                            onClick={() => updateQty(item.uid, -1)}
-                            className="text-slate-600 hover:text-slate-900"
-                          >
-                            <Minus size={13} />
-                          </button>
-                          <span className="font-mono font-bold text-slate-900 w-5 text-center">
-                            {item.qty}
-                          </span>
-                          <button
-                            type="button"
-                            disabled={atMax}
-                            onClick={() => updateQty(item.uid, 1)}
-                            className="text-slate-600 hover:text-slate-900 disabled:opacity-30"
-                          >
-                            <Plus size={13} />
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-1.5">
-                <div className="flex justify-between text-slate-600">
-                  <span>Subtotal Menu</span>
-                  <span className="font-mono font-semibold text-slate-900">
-                    {formatRupiah(cartSubtotal)}
-                  </span>
-                </div>
-                {estServiceCharge > 0 && (
-                  <div className="flex justify-between text-slate-600">
-                    <span>Service Charge ({branch.service_charge_rate}%)</span>
-                    <span className="font-mono font-semibold text-slate-900">
-                      {formatRupiah(estServiceCharge)}
-                    </span>
-                  </div>
-                )}
-                <div className="flex justify-between text-slate-600">
-                  <span>PB1 Resto ({branch.tax_rate}%)</span>
-                  <span className="font-mono font-semibold text-slate-900">
-                    {formatRupiah(estTax)}
-                  </span>
-                </div>
-                <div className="flex justify-between font-extrabold text-sm text-slate-900 pt-2 border-t border-slate-200">
-                  <span>Total Bayar</span>
-                  <span className="font-mono text-indigo-600">
-                    {formatRupiah(cartGrandTotal)}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <div className="p-4 bg-white border-t border-slate-200 shrink-0">
-              <button
-                type="submit"
-                disabled={submitting || cart.length === 0}
-                className="w-full py-3.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-xs rounded-2xl shadow-lg shadow-indigo-200 flex items-center justify-center gap-2 uppercase tracking-wider"
-              >
-                {submitting ? (
-                  <>
-                    <Loader2 size={15} className="animate-spin" />
-                    <span>Menyiapkan Pembayaran...</span>
-                  </>
-                ) : (
-                  <>
-                    <CreditCard size={15} />
-                    <span>Bayar Sekarang • {formatRupiah(cartGrandTotal)}</span>
-                  </>
-                )}
-              </button>
-              <p className="text-[10px] text-center text-slate-400 mt-2">
-                Bayar via QRIS / E-Wallet / Virtual Account. Pesanan otomatis masuk dapur setelah pembayaran lunas.
-              </p>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* =====================================================================
-          BOTTOM SHEET 3: STATUS PESANAN & TAGIHAN MEJA AKTIF
-         ===================================================================== */}
-      {isBillSheetOpen && activeOrder && (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-900/50 backdrop-blur-xs">
-          <div className="w-full max-w-md bg-white rounded-t-3xl shadow-2xl overflow-hidden max-h-[88vh] flex flex-col">
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between shrink-0">
-              <div>
-                <div className="flex items-center gap-2">
-                  <h3 className="font-bold text-sm text-slate-900">Status Pesanan & Tagihan</h3>
-                  <span
-                    className={`px-2 py-0.5 rounded-full text-[9px] font-black uppercase ${
-                      activeOrder.status === 'PAID'
-                        ? 'bg-emerald-100 text-emerald-700'
-                        : activeOrder.status === 'PENDING'
-                          ? 'bg-amber-100 text-amber-800'
-                          : 'bg-indigo-100 text-indigo-700'
-                    }`}
-                  >
-                    {activeOrder.status === 'PAID'
-                      ? 'LUNAS'
-                      : activeOrder.status === 'PENDING'
-                        ? 'BELUM BAYAR'
-                        : activeOrder.status}
-                  </span>
-                </div>
-                <p className="text-[11px] font-mono text-indigo-600 font-bold mt-0.5">
-                  {activeOrder.order_number} • Meja {table.number}
-                </p>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={refreshCatalogAndOrder}
-                  className="p-1.5 rounded-full bg-slate-100 text-slate-500 hover:text-slate-800"
-                  title="Refresh Status"
-                >
-                  <RefreshCw size={14} className={refreshingCatalog ? 'animate-spin' : ''} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsBillSheetOpen(false)}
-                  className="p-1.5 rounded-full bg-slate-100 text-slate-500 hover:text-slate-800"
-                >
-                  <X size={16} />
-                </button>
-              </div>
-            </div>
-
-            <div className="p-5 overflow-y-auto space-y-3 flex-1 text-xs">
-              {activeOrder.status === 'PENDING' && (
-                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-[11px] flex items-start gap-2">
-                  <Clock size={14} className="shrink-0 mt-0.5 text-amber-600" />
-                  <span>
-                    Stok pesanan Anda sedang ditahan sementara menunggu pembayaran selesai.
-                    {activeOrder.hold_expires_at && (
-                      <>
-                        {' '}
-                        Batas waktu:{' '}
-                        <strong className="font-mono">
-                          {new Date(activeOrder.hold_expires_at).toLocaleTimeString('id-ID', {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}
-                        </strong>
-                        .
-                      </>
-                    )}
-                  </span>
-                </div>
-              )}
-
-              {visibleActiveOrderItems.map((item) => (
-                <div
-                  key={item.id}
-                  className="p-3 rounded-xl border border-slate-200 flex items-start justify-between gap-3"
-                >
-                  <div>
-                    <div className="font-bold text-slate-900">
-                      {item.qty}x {item.menu_name}
-                    </div>
-                    {item.notes && (
-                      <p className="text-[11px] text-slate-500 italic mt-0.5">{item.notes}</p>
-                    )}
-                    {activeOrder.status !== 'PENDING' && (
-                      <div className="mt-1.5">{renderKitchenBadge(item.kitchen_status)}</div>
                     )}
                   </div>
-                  <span className="font-mono font-bold text-slate-800">
-                    {formatRupiah(item.subtotal)}
-                  </span>
                 </div>
-              ))}
 
-              <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-1.5 mt-4">
-                <div className="flex justify-between text-slate-600">
-                  <span>Subtotal</span>
-                  <span className="font-mono font-semibold">{formatRupiah(activeOrder.subtotal)}</span>
-                </div>
-                {Number(activeOrder.discount_amount || 0) > 0 && (
-                  <div className="flex justify-between text-emerald-600">
-                    <span>Diskon</span>
-                    <span className="font-mono font-semibold">
-                      -{formatRupiah(activeOrder.discount_amount || 0)}
-                    </span>
-                  </div>
-                )}
-                {Number(activeOrder.service_charge_amount || 0) > 0 && (
-                  <div className="flex justify-between text-slate-600">
-                    <span>Service Charge</span>
-                    <span className="font-mono font-semibold">
-                      {formatRupiah(activeOrder.service_charge_amount)}
-                    </span>
-                  </div>
-                )}
-                <div className="flex justify-between text-slate-600">
-                  <span>PB1 Resto</span>
-                  <span className="font-mono font-semibold">
-                    {formatRupiah(activeOrder.tax_amount)}
-                  </span>
-                </div>
-                <div className="flex justify-between font-extrabold text-sm text-slate-900 pt-2 border-t border-slate-200">
-                  <span>Total Tagihan</span>
-                  <span className="font-mono text-indigo-600">
-                    {formatRupiah(activeOrder.grand_total)}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            <div className="p-4 bg-slate-50 border-t border-slate-200 shrink-0 space-y-2">
-              {activeOrder.status === 'PAID' ? (
-                <button
-                  type="button"
-                  disabled={loadingReceipt}
-                  onClick={() => fetchReceipt(activeOrder.order_number)}
-                  className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-extrabold text-xs rounded-2xl shadow flex items-center justify-center gap-2"
-                >
-                  {loadingReceipt ? (
-                    <>
-                      <Loader2 size={15} className="animate-spin" /> Memuat E-Receipt...
-                    </>
-                  ) : (
-                    <>
-                      <Receipt size={15} /> Lihat E-Receipt
-                    </>
-                  )}
-                </button>
-              ) : (
-                <>
+                <div className="p-4 pb-[max(1rem,env(safe-area-inset-bottom))] bg-[#13131A] border-t border-white/[0.08] shrink-0">
                   <button
                     type="button"
-                    disabled={payingMidtrans}
-                    onClick={handlePayActiveBillMidtrans}
-                    className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-extrabold text-xs rounded-2xl shadow flex items-center justify-center gap-2"
+                    onClick={() => {
+                      addToCart(
+                        customizingMenu.id,
+                        customizingMenu.name,
+                        Number(customizingMenu.price ?? customizingMenu.selling_price ?? 0),
+                        tempExtras,
+                        wantKitchenNote ? tempNote : ''
+                      );
+                      setCustomizingMenu(null);
+                    }}
+                    className={`w-full min-h-[52px] rounded-2xl text-sm ${GOLD_CTA}`}
                   >
-                    {payingMidtrans ? (
+                    Tambahkan ke Keranjang
+                  </button>
+                </div>
+              </>
+            ),
+          })}
+
+        {/* =====================================================================
+            BOTTOM SHEET 2: KERANJANG & BAYAR SEKARANG (PAY-FIRST)
+           ===================================================================== */}
+        {isCartSheetOpen &&
+          SheetShell({
+            labelId: 'qr-sheet-cart',
+            onClose: () => setIsCartSheetOpen(false),
+            children: (
+              <form onSubmit={handlePayNow} className="flex flex-col min-h-0 flex-1">
+                <div className="px-5 pb-4 pt-1 border-b border-white/[0.08] flex items-start justify-between gap-3 shrink-0">
+                  <div>
+                    <h3 id="qr-sheet-cart" className="font-bold text-base text-[#F5F2EB]">
+                      Konfirmasi & Bayar Pesanan
+                    </h3>
+                    <p className="text-xs text-zinc-400 mt-0.5">
+                      Meja {table.number} ({table.floor_name})
+                    </p>
+                  </div>
+                  <button type="button" onClick={() => setIsCartSheetOpen(false)} aria-label="Tutup keranjang" className={ICON_BTN}>
+                    <X size={16} aria-hidden="true" />
+                  </button>
+                </div>
+
+                <div className="p-5 overflow-y-auto overscroll-contain space-y-5 flex-1">
+                  <div>
+                    <label htmlFor="qr-customer-name" className="block text-[10px] font-bold uppercase tracking-[0.18em] text-zinc-400 mb-2">
+                      Nama Pemesan (Opsional)
+                    </label>
+                    <div className="relative">
+                      <User size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-500 pointer-events-none" aria-hidden="true" />
+                      <input
+                        id="qr-customer-name"
+                        type="text"
+                        value={customerName}
+                        onChange={(e) => setCustomerName(e.target.value)}
+                        placeholder={`Contoh: Budi / Meja ${table.number}`}
+                        className={`${INPUT} pl-10 pr-3.5 py-3`}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="divide-y divide-white/[0.08]">
+                    {cart.map((item) => {
+                      const unitTotal = getItemUnitTotal(item);
+                      const { max } = getMaxAllowedForLine(item.menu_item_id, cart, item.uid);
+                      const atMax = max !== null && item.qty >= max;
+
+                      return (
+                        <div key={item.uid} className="py-3.5 first:pt-0 last:pb-0">
+                          <div className="flex justify-between items-start gap-3">
+                            <div className="min-w-0">
+                              <h4 className="text-sm font-bold text-[#F5F2EB] break-words">{item.name}</h4>
+                              {item.extras.length > 0 && (
+                                <p className="text-xs text-zinc-400 mt-0.5 break-words">
+                                  + {item.extras.map((e) => e.name).join(', ')}
+                                </p>
+                              )}
+                              {item.note && (
+                                <p className="text-xs text-[#E8C975]/90 italic mt-0.5 break-words">"{item.note}"</p>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <span className="font-mono tabular-nums text-sm font-bold text-[#F5F2EB]">
+                                {formatRupiah(unitTotal * item.qty)}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => removeCartItem(item.uid)}
+                                aria-label={`Hapus ${item.name}`}
+                                className={`w-9 h-9 rounded-lg inline-flex items-center justify-center text-zinc-500 hover:text-rose-300 hover:bg-rose-500/10 transition-colors ${FOCUS}`}
+                              >
+                                <Trash2 size={15} aria-hidden="true" />
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2 mt-2.5">
+                            <span className="text-xs text-zinc-400">
+                              <span className="font-mono tabular-nums">{formatRupiah(unitTotal)}</span> / porsi
+                            </span>
+                            <div className="flex items-center rounded-xl bg-[#1A1A24] border border-white/[0.08]">
+                              <button
+                                type="button"
+                                onClick={() => updateQty(item.uid, -1)}
+                                aria-label={`Kurangi ${item.name}`}
+                                className={`w-10 h-10 rounded-l-xl inline-flex items-center justify-center text-zinc-300 hover:text-[#F5F2EB] ${FOCUS}`}
+                              >
+                                <Minus size={15} aria-hidden="true" />
+                              </button>
+                              <span className="font-mono tabular-nums text-sm font-bold text-[#F5F2EB] w-8 text-center" aria-live="polite">
+                                {item.qty}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={atMax}
+                                onClick={() => updateQty(item.uid, 1)}
+                                aria-label={`Tambah ${item.name}`}
+                                className={`w-10 h-10 rounded-r-xl inline-flex items-center justify-center text-[#E8C975] hover:text-[#F5F2EB] disabled:opacity-30 disabled:cursor-not-allowed ${FOCUS}`}
+                              >
+                                <Plus size={15} aria-hidden="true" />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="p-4 rounded-2xl bg-[#0D0D12] border border-white/[0.08] space-y-2 text-sm">
+                    <div className="flex justify-between gap-3 text-zinc-400">
+                      <span>Subtotal Menu</span>
+                      <span className="font-mono tabular-nums font-semibold text-zinc-200">{formatRupiah(cartSubtotal)}</span>
+                    </div>
+                    {estServiceCharge > 0 && (
+                      <div className="flex justify-between gap-3 text-zinc-400">
+                        <span>Service Charge ({branch.service_charge_rate}%)</span>
+                        <span className="font-mono tabular-nums font-semibold text-zinc-200">{formatRupiah(estServiceCharge)}</span>
+                      </div>
+                    )}
+                    <div className="flex justify-between gap-3 text-zinc-400">
+                      <span>PB1 Resto ({branch.tax_rate}%)</span>
+                      <span className="font-mono tabular-nums font-semibold text-zinc-200">{formatRupiah(estTax)}</span>
+                    </div>
+                    <div className="flex justify-between gap-3 font-extrabold text-base text-[#F5F2EB] pt-2.5 mt-1 border-t border-white/[0.08]">
+                      <span>Total Bayar</span>
+                      <span className="font-mono tabular-nums text-[#E8C975]">{formatRupiah(cartGrandTotal)}</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="p-4 pb-[max(1rem,env(safe-area-inset-bottom))] bg-[#13131A] border-t border-white/[0.08] shrink-0">
+                  <button
+                    type="submit"
+                    disabled={submitting || cart.length === 0}
+                    className={`w-full min-h-[54px] rounded-2xl text-sm flex items-center justify-center gap-2 ${GOLD_CTA}`}
+                  >
+                    {submitting ? (
                       <>
-                        <Loader2 size={15} className="animate-spin" /> Menghubungkan Midtrans...
+                        <Loader2 size={16} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                        <span>Menyiapkan Pembayaran...</span>
                       </>
                     ) : (
                       <>
-                        <QrCode size={15} />{' '}
-                        {activeOrder.status === 'PENDING'
-                          ? 'Lanjutkan Pembayaran'
-                          : 'Bayar Sekarang via QRIS / Midtrans'}
+                        <CreditCard size={16} aria-hidden="true" />
+                        <span>
+                          Bayar Sekarang • <span className="font-mono tabular-nums">{formatRupiah(cartGrandTotal)}</span>
+                        </span>
                       </>
                     )}
                   </button>
+                  <p className="text-[11px] text-center text-zinc-400 mt-2.5 leading-relaxed">
+                    Bayar via QRIS / E-Wallet / Virtual Account. Pesanan otomatis masuk dapur setelah pembayaran lunas.
+                  </p>
+                </div>
+              </form>
+            ),
+          })}
 
+        {/* =====================================================================
+            BOTTOM SHEET 3: STATUS PESANAN & TAGIHAN MEJA AKTIF
+           ===================================================================== */}
+        {isBillSheetOpen &&
+          activeOrder &&
+          SheetShell({
+            labelId: 'qr-sheet-bill',
+            onClose: () => setIsBillSheetOpen(false),
+            maxH: 'max-h-[88vh]',
+            children: (
+              <>
+                <div className="px-5 pb-4 pt-1 border-b border-white/[0.08] flex items-start justify-between gap-3 shrink-0">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 id="qr-sheet-bill" className="font-bold text-base text-[#F5F2EB]">
+                        Status Pesanan & Tagihan
+                      </h3>
+                      <span
+                        className={`${BADGE} ${
+                          isPaid ? B_OK : activeOrder.status === 'PENDING' ? B_WARN : ['CANCELLED', 'CANCELED', 'VOID', 'EXPIRED', 'FAILED'].includes(activeOrder.status) ? B_BAD : B_GOLD
+                        }`}
+                      >
+                        {isPaid ? 'LUNAS' : activeOrder.status === 'PENDING' ? 'BELUM BAYAR' : activeOrder.status}
+                      </span>
+                    </div>
+                    <p className="text-xs text-zinc-400 mt-1">
+                      <span className="font-mono tabular-nums text-[#E8C975] font-bold">{activeOrder.order_number}</span> • Meja{' '}
+                      {table.number}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button type="button" onClick={refreshCatalogAndOrder} aria-label="Refresh status pesanan" title="Refresh Status" className={ICON_BTN}>
+                      <RefreshCw size={14} aria-hidden="true" className={refreshingCatalog ? 'animate-spin motion-reduce:animate-none' : ''} />
+                    </button>
+                    <button type="button" onClick={() => setIsBillSheetOpen(false)} aria-label="Tutup tagihan" className={ICON_BTN}>
+                      <X size={16} aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="p-5 overflow-y-auto overscroll-contain space-y-2.5 flex-1">
                   {activeOrder.status === 'PENDING' && (
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        disabled={syncingPayment}
-                        onClick={() => syncOrderPayment(activeOrder.order_number)}
-                        className="py-2 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 font-bold text-[11px] rounded-xl flex items-center justify-center gap-1.5"
-                      >
-                        <RefreshCw size={12} className={syncingPayment ? 'animate-spin' : ''} />
-                        <span>Cek Status Bayar</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={cancellingOrder}
-                        onClick={handleCancelPendingOrder}
-                        className="py-2 bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 font-bold text-[11px] rounded-xl"
-                      >
-                        {cancellingOrder ? 'Membatalkan...' : 'Batalkan Pesanan'}
-                      </button>
+                    <div className="p-3.5 rounded-xl bg-amber-500/[0.08] border border-amber-400/30 text-amber-100 text-xs flex items-start gap-2.5 leading-relaxed">
+                      <Clock size={15} className="shrink-0 mt-0.5 text-amber-300" aria-hidden="true" />
+                      <span>
+                        Stok pesanan Anda sedang ditahan sementara menunggu pembayaran selesai.
+                        {activeOrder.hold_expires_at && (
+                          <>
+                            {' '}
+                            Batas waktu:{' '}
+                            <strong className="font-mono tabular-nums text-amber-300">
+                              {new Date(activeOrder.hold_expires_at).toLocaleTimeString('id-ID', {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </strong>
+                            .
+                          </>
+                        )}
+                      </span>
                     </div>
                   )}
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
 
-      {/* =====================================================================
-          MODAL 4: E-RECEIPT PELANGGAN (SETELAH PAID)
-         ===================================================================== */}
-      {receiptData && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-sm">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-sm overflow-hidden">
-            <div className="qr-print-area">
-              <div className="p-5 bg-emerald-600 text-white text-center">
-                <CheckCircle2 size={34} className="mx-auto mb-2" />
-                <h3 className="font-bold text-base">E-Receipt Pembayaran</h3>
-                <p className="text-xs opacity-90 font-mono mt-1">
-                  {receiptData.transaction?.order_number}
-                </p>
-              </div>
-              <div className="p-5 space-y-2.5 text-xs">
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Cabang / Meja</span>
-                  <span className="font-bold text-slate-800">
-                    {branch.name} • Meja {table.number}
-                  </span>
+                  {visibleActiveOrderItems.map((item) => (
+                    <div
+                      key={item.id}
+                      className="p-3.5 rounded-xl bg-[#0D0D12] border border-white/[0.08] flex items-start justify-between gap-3"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-[#F5F2EB] break-words">
+                          <span className="font-mono tabular-nums text-[#E8C975]">{item.qty}x</span> {item.menu_name}
+                        </div>
+                        {item.notes && <p className="text-xs text-zinc-400 italic mt-0.5 break-words">{item.notes}</p>}
+                        {activeOrder.status !== 'PENDING' && (
+                          <div className="mt-2">{renderKitchenBadge(item.kitchen_status)}</div>
+                        )}
+                      </div>
+                      <span className="font-mono tabular-nums text-sm font-bold text-zinc-200 shrink-0">
+                        {formatRupiah(item.subtotal)}
+                      </span>
+                    </div>
+                  ))}
+
+                  <div className="p-4 rounded-2xl bg-[#0D0D12] border border-white/[0.08] space-y-2 mt-4 text-sm">
+                    <div className="flex justify-between gap-3 text-zinc-400">
+                      <span>Subtotal</span>
+                      <span className="font-mono tabular-nums font-semibold text-zinc-200">{formatRupiah(activeOrder.subtotal)}</span>
+                    </div>
+                    {Number(activeOrder.discount_amount || 0) > 0 && (
+                      <div className="flex justify-between gap-3 text-emerald-300">
+                        <span>Diskon</span>
+                        <span className="font-mono tabular-nums font-semibold">-{formatRupiah(activeOrder.discount_amount || 0)}</span>
+                      </div>
+                    )}
+                    {Number(activeOrder.service_charge_amount || 0) > 0 && (
+                      <div className="flex justify-between gap-3 text-zinc-400">
+                        <span>Service Charge</span>
+                        <span className="font-mono tabular-nums font-semibold text-zinc-200">
+                          {formatRupiah(activeOrder.service_charge_amount)}
+                        </span>
+                      </div>
+                    )}
+                    <div className="flex justify-between gap-3 text-zinc-400">
+                      <span>PB1 Resto</span>
+                      <span className="font-mono tabular-nums font-semibold text-zinc-200">{formatRupiah(activeOrder.tax_amount)}</span>
+                    </div>
+                    <div className="flex justify-between gap-3 font-extrabold text-base text-[#F5F2EB] pt-2.5 mt-1 border-t border-white/[0.08]">
+                      <span>Total Tagihan</span>
+                      <span className={`font-mono tabular-nums ${isPaid ? 'text-emerald-300' : 'text-[#E8C975]'}`}>
+                        {formatRupiah(activeOrder.grand_total)}
+                      </span>
+                    </div>
+                  </div>
                 </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Metode Bayar</span>
-                  <span className="font-bold text-slate-800">
-                    {receiptData.payment?.method_label || 'LUNAS'}
-                  </span>
+
+                <div className="p-4 pb-[max(1rem,env(safe-area-inset-bottom))] bg-[#13131A] border-t border-white/[0.08] shrink-0 space-y-2">
+                  {isPaid ? (
+                    <button
+                      type="button"
+                      disabled={loadingReceipt}
+                      onClick={() => fetchReceipt(activeOrder.order_number)}
+                      className={`w-full min-h-[52px] rounded-2xl text-sm flex items-center justify-center gap-2 ${GOLD_CTA}`}
+                    >
+                      {loadingReceipt ? (
+                        <>
+                          <Loader2 size={16} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Memuat E-Receipt...
+                        </>
+                      ) : (
+                        <>
+                          <Receipt size={16} aria-hidden="true" /> Lihat E-Receipt
+                        </>
+                      )}
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        disabled={payingMidtrans}
+                        onClick={handlePayActiveBillMidtrans}
+                        className={`w-full min-h-[52px] rounded-2xl text-sm flex items-center justify-center gap-2 ${GOLD_CTA}`}
+                      >
+                        {payingMidtrans ? (
+                          <>
+                            <Loader2 size={16} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Menghubungkan Midtrans...
+                          </>
+                        ) : (
+                          <>
+                            <QrCode size={16} aria-hidden="true" />{' '}
+                            {activeOrder.status === 'PENDING' ? 'Lanjutkan Pembayaran' : 'Bayar Sekarang via QRIS / Midtrans'}
+                          </>
+                        )}
+                      </button>
+
+                      {activeOrder.status === 'PENDING' &&
+                        (confirmingCancel ? (
+                          <div className="rounded-xl border border-rose-400/30 bg-rose-500/[0.08] p-3 space-y-2.5">
+                            <p className="text-xs font-semibold text-rose-200 text-center">Yakin batalkan pesanan ini?</p>
+                            <div className="grid grid-cols-2 gap-2">
+                              <button
+                                type="button"
+                                disabled={cancellingOrder}
+                                onClick={() => setConfirmingCancel(false)}
+                                className={`min-h-[42px] rounded-xl bg-[#1A1A24] border border-white/10 text-zinc-200 font-bold text-xs hover:border-white/25 transition-colors ${FOCUS}`}
+                              >
+                                Batal
+                              </button>
+                              <button
+                                type="button"
+                                disabled={cancellingOrder}
+                                onClick={handleCancelPendingOrder}
+                                className={`min-h-[42px] rounded-xl border ${B_BAD} hover:bg-rose-500/25 font-bold text-xs inline-flex items-center justify-center gap-1.5 disabled:opacity-50 transition-colors ${FOCUS}`}
+                              >
+                                {cancellingOrder ? (
+                                  <>
+                                    <Loader2 size={13} className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> Membatalkan...
+                                  </>
+                                ) : (
+                                  'Ya, Batalkan'
+                                )}
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              disabled={syncingPayment}
+                              onClick={() => syncOrderPayment(activeOrder.order_number)}
+                              className={`min-h-[42px] rounded-xl bg-[#1A1A24] border border-white/10 text-zinc-200 font-bold text-xs inline-flex items-center justify-center gap-1.5 hover:border-[#D4AF37]/40 disabled:opacity-50 transition-colors ${FOCUS}`}
+                            >
+                              <RefreshCw size={13} aria-hidden="true" className={syncingPayment ? 'animate-spin motion-reduce:animate-none' : ''} />
+                              <span>Cek Status Bayar</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={cancellingOrder}
+                              onClick={() => setConfirmingCancel(true)}
+                              className={`min-h-[42px] rounded-xl border ${B_BAD} hover:bg-rose-500/25 font-bold text-xs disabled:opacity-50 transition-colors ${FOCUS}`}
+                            >
+                              Batalkan Pesanan
+                            </button>
+                          </div>
+                        ))}
+                    </>
+                  )}
                 </div>
-                {receiptData.payment?.reference_number && (
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">Referensi</span>
-                    <span className="font-mono font-semibold text-slate-800">
-                      {receiptData.payment.reference_number}
+              </>
+            ),
+          })}
+
+        {/* =====================================================================
+            MODAL 4: E-RECEIPT PELANGGAN (SETELAH PAID)
+           ===================================================================== */}
+        {receiptData && (
+          <div className="fixed inset-0 z-[60] flex items-center justify-center p-4">
+            <div className="qr-fade absolute inset-0 bg-black/75 backdrop-blur-sm print:hidden" onClick={() => setReceiptData(null)} aria-hidden="true" />
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="qr-receipt-title"
+              className="qr-pop relative w-full max-w-sm rounded-3xl bg-[#13131A] border border-white/10 shadow-[0_30px_80px_-20px_rgba(0,0,0,0.95)] overflow-hidden"
+            >
+              <div className="qr-print-area">
+                <div className="relative px-5 pt-6 pb-5 text-center border-b border-white/[0.08] bg-gradient-to-b from-emerald-500/[0.10] to-transparent">
+                  <div className="w-12 h-12 mx-auto rounded-2xl bg-emerald-500/15 border border-emerald-400/25 text-emerald-300 flex items-center justify-center mb-3">
+                    <CheckCircle2 size={24} aria-hidden="true" />
+                  </div>
+                  <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-[#E8C975]">{branch.name}</p>
+                  <h3 id="qr-receipt-title" className="font-bold text-lg text-[#F5F2EB] mt-1">
+                    E-Receipt Pembayaran
+                  </h3>
+                  <p className="text-xs font-mono tabular-nums text-zinc-400 mt-1">{receiptData.transaction?.order_number}</p>
+                </div>
+                <div className="p-5 space-y-2.5 text-sm">
+                  <div className="flex justify-between gap-3">
+                    <span className="text-zinc-400">Cabang / Meja</span>
+                    <span className="font-semibold text-zinc-200 text-right">
+                      {branch.name} • Meja {table.number}
                     </span>
                   </div>
-                )}
-                <div className="flex justify-between pt-2 border-t border-slate-200 text-sm">
-                  <span className="font-bold text-slate-700">Grand Total</span>
-                  <span className="font-mono font-extrabold text-emerald-600">
-                    {formatRupiah(receiptData.totals?.grand_total || 0)}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Dibayar</span>
-                  <span className="font-mono font-semibold text-slate-800">
-                    {formatRupiah(
-                      receiptData.payment?.amount_paid || receiptData.totals?.grand_total || 0
-                    )}
-                  </span>
+                  <div className="flex justify-between gap-3">
+                    <span className="text-zinc-400">Metode Bayar</span>
+                    <span className="font-semibold text-zinc-200 text-right">{receiptData.payment?.method_label || 'LUNAS'}</span>
+                  </div>
+                  {receiptData.payment?.reference_number && (
+                    <div className="flex justify-between gap-3">
+                      <span className="text-zinc-400">Referensi</span>
+                      <span className="font-mono tabular-nums font-semibold text-zinc-200 text-right break-all">
+                        {receiptData.payment.reference_number}
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex justify-between gap-3 pt-3 mt-1 border-t border-dashed border-white/15 text-base">
+                    <span className="font-bold text-[#F5F2EB]">Grand Total</span>
+                    <span className="font-mono tabular-nums font-extrabold text-[#E8C975]">
+                      {formatRupiah(receiptData.totals?.grand_total || 0)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-3">
+                    <span className="text-zinc-400">Dibayar</span>
+                    <span className="font-mono tabular-nums font-semibold text-zinc-200">
+                      {formatRupiah(receiptData.payment?.amount_paid || receiptData.totals?.grand_total || 0)}
+                    </span>
+                  </div>
                 </div>
               </div>
-            </div>
-            <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex gap-2 print:hidden">
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="flex-1 py-2 border border-slate-300 bg-white hover:bg-slate-100 rounded-xl text-xs font-bold text-slate-700 inline-flex items-center justify-center gap-1.5"
-              >
-                <Printer size={14} /> Simpan / Cetak
-              </button>
-              <button
-                type="button"
-                onClick={() => setReceiptData(null)}
-                className="flex-1 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold"
-              >
-                Tutup
-              </button>
+              <div className="px-5 py-4 bg-[#0D0D12] border-t border-white/[0.08] flex gap-2 print:hidden">
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className={`flex-1 min-h-[46px] rounded-xl border border-white/15 bg-white/[0.04] hover:border-[#D4AF37]/40 text-sm font-bold text-zinc-200 inline-flex items-center justify-center gap-1.5 transition-colors ${FOCUS}`}
+                >
+                  <Printer size={15} aria-hidden="true" /> Simpan / Cetak
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setReceiptData(null)}
+                  className={`flex-1 min-h-[46px] rounded-xl text-sm ${GOLD_CTA}`}
+                >
+                  Tutup
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }

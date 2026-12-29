@@ -13,6 +13,7 @@ class MenuExtra extends Model
         'name',
         'price',
         'is_active',
+        'thumbnail',
     ];
 
     protected $casts = [
@@ -23,5 +24,10 @@ class MenuExtra extends Model
     public function menuItems()
     {
         return $this->belongsToMany(MenuItem::class, 'menu_item_extras');
+    }
+
+    public function getThumbnailUrlAttribute(): ?string
+    {
+        return MenuItem::resolveThumbnailUrl($this->attributes['thumbnail'] ?? null);
     }
 }

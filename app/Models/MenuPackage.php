@@ -14,6 +14,7 @@ class MenuPackage extends Model
         'name',
         'package_price',
         'is_active',
+        'thumbnail',
     ];
 
     protected $casts = [
@@ -29,5 +30,10 @@ class MenuPackage extends Model
     public function items()
     {
         return $this->hasMany(MenuPackageItem::class);
+    }
+
+    public function getThumbnailUrlAttribute(): ?string
+    {
+        return MenuItem::resolveThumbnailUrl($this->attributes['thumbnail'] ?? null);
     }
 }

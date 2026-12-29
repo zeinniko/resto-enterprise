@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Exceptions\OutOfStockException;
 use App\Http\Controllers\Controller;
+use App\Models\MenuItem;
 use App\Models\PosAuditLog;
 use App\Models\User;
 use App\Services\OmnichannelOrderService;
@@ -40,7 +41,9 @@ class QrOrderController extends Controller
 
         return response()->json([
             'success' => true,
-            'data'    => $this->orderService->getCatalogForBranch((int) $table->branch_id),
+            'data'    => MenuItem::attachCatalogThumbnails(
+                $this->orderService->getCatalogForBranch((int) $table->branch_id)
+            ),
         ]);
     }
 
