@@ -305,9 +305,10 @@ export default function PurchaseOrdersIndex({
     {
       header: 'Aksi',
       align: 'right',
-      cell: (po) => (
-        <div className="inline-flex items-center justify-end gap-1">
+      cell: (po, idx) => (
+        <div data-tour={idx === 0 ? 'row-actions' : undefined} className="inline-flex items-center justify-end gap-1">
           <button
+            data-tour={idx === 0 ? 'btn-view' : undefined}
             onClick={() => setViewingPO(po)}
             title="Lihat Detail"
             className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded transition-colors"
@@ -318,6 +319,7 @@ export default function PurchaseOrdersIndex({
           {po.status === 'DRAFT' && (
             <>
               <button
+                data-tour={idx === 0 ? 'btn-edit' : undefined}
                 onClick={() => openEditModal(po)}
                 title="Edit Draft"
                 className="p-1.5 text-slate-500 hover:text-amber-600 hover:bg-amber-50 rounded transition-colors"
@@ -325,6 +327,7 @@ export default function PurchaseOrdersIndex({
                 <Pencil size={14} />
               </button>
               <button
+                data-tour={idx === 0 ? 'btn-approve' : undefined}
                 onClick={() => handleStatusUpdate(po, 'ORDERED')}
                 className="inline-flex items-center gap-1 px-2 py-1 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 rounded text-[10px] font-semibold transition-colors"
               >
@@ -335,6 +338,7 @@ export default function PurchaseOrdersIndex({
 
           {po.status === 'ORDERED' && (
             <button
+              data-tour={idx === 0 ? 'btn-delete' : undefined}
               onClick={() => handleStatusUpdate(po, 'CANCELLED')}
               title="Batalkan PO"
               className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded transition-colors"
@@ -345,6 +349,7 @@ export default function PurchaseOrdersIndex({
 
           {['DRAFT', 'CANCELLED'].includes(po.status) && (
             <button
+              data-tour={idx === 0 ? 'btn-delete' : undefined}
               onClick={() => handleDelete(po)}
               title="Hapus PO"
               className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded transition-colors"
@@ -394,7 +399,7 @@ export default function PurchaseOrdersIndex({
       <Head title="Purchase Order (PO)" />
 
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+      <div data-tour="page-header" className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
         <div>
           <h1 className="text-xl font-bold text-slate-900 tracking-tight">Purchase Order (PO)</h1>
           <p className="text-xs text-slate-500 mt-1">
@@ -402,6 +407,7 @@ export default function PurchaseOrdersIndex({
           </p>
         </div>
         <button
+          data-tour="btn-add"
           onClick={openCreateModal}
           className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-xs rounded-lg transition-colors shadow-sm shadow-indigo-200"
         >

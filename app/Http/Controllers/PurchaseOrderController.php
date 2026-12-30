@@ -7,6 +7,7 @@ use App\Models\Item;
 use App\Models\PurchaseOrder;
 use App\Models\Supplier;
 use App\Models\Unit;
+use App\Support\BranchAccess;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
@@ -16,13 +17,16 @@ class PurchaseOrderController extends Controller
 {
     public function index(Request $request)
     {
+        $user = $request->user();
+        $branchIds = BranchAccess::resolveFilterBranchIds($request, 'branch_id');
+
         $query = PurchaseOrder::with([
             'branch:id,name,code',
             'supplier:id,name,code',
             'creator:id,name',
             'items.item:id,name,sku',
             'items.unit:id,name,symbol',
-        ]);
+        ])->when($branchIds !== null, fn ($q) => $q->whereIn('branch_id', $branchIds));
 
         if ($request->filled('search')) {
             $search = $request->search;
@@ -40,7 +44,8 @@ class PurchaseOrderController extends Controller
 
         return Inertia::render('PurchaseOrders/Index', [
             'purchaseOrders' => $purchaseOrders,
-            'branches'       => Branch::select('id', 'name', 'code')->orderBy('name')->get(),
+            'branches'       => Branch::when(!$user->isSuperAdmin(), fn ($q) => $q->whereIn('id', $user->allowedBranchIds()))
+                                    ->select('id', 'name', 'code')->orderBy('name')->get(),
             'suppliers'      => Supplier::select('id', 'name', 'code')->orderBy('name')->get(),
             'items'          => Item::with('purchaseUnit:id,name,symbol')
                                     ->where('is_active', true)
@@ -68,6 +73,7 @@ class PurchaseOrderController extends Controller
         ]);
 
         DB::transaction(function () use ($validated, $request) {
+            BranchAccess::assertBranchAllowed($request->user(), (int) $validated['branch_id']);
             $totalAmount = collect($validated['items'])->sum(
                 fn($item) => (float) $item['qty_ordered'] * (float) $item['unit_price']
             );
@@ -99,6 +105,7 @@ class PurchaseOrderController extends Controller
 
     public function update(Request $request, PurchaseOrder $purchaseOrder)
     {
+        BranchAccess::assertBranchAllowed($request->user(), (int) $purchaseOrder->branch_id);
         if ($purchaseOrder->status !== 'DRAFT') {
             return redirect()->back()->withErrors([
                 'message' => 'Hanya Purchase Order berstatus DRAFT yang dapat diubah.',

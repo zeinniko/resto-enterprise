@@ -18,12 +18,12 @@ export default function Dashboard({ metrics, recentOrders }: Props) {
     <DashboardLayout>
       <Head title="Dashboard Analytics" />
 
-      <div className="mb-6">
+      <div data-tour="dashboard-header" className="mb-6">
         <h1 className="text-xl font-bold text-slate-900">Dashboard Analytics</h1>
         <p className="text-xs text-slate-500 mt-1">Ringkasan performa penjualan, pengadaan, dan register shift kasir.</p>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
+      <div data-tour="dashboard-kpi" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-8">
         <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm flex items-center gap-4">
           <div className="p-3 bg-emerald-50 text-emerald-600 rounded-xl">
             <DollarSign size={24} />
@@ -65,7 +65,7 @@ export default function Dashboard({ metrics, recentOrders }: Props) {
         </div>
       </div>
 
-      <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+      <div data-tour="dashboard-recent" className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="px-6 py-4 border-b border-slate-200 bg-slate-50/50">
           <h2 className="text-sm font-bold text-slate-900">Transaksi Terbaru POS</h2>
         </div>

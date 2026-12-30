@@ -341,9 +341,10 @@ export default function OrdersIndex({
     {
       header: 'Aksi Alur POS',
       align: 'right',
-      cell: (o) => (
-        <div className="inline-flex items-center justify-end gap-1.5">
+      cell: (o, idx) => (
+        <div data-tour={idx === 0 ? 'row-actions' : undefined} className="inline-flex items-center justify-end gap-1.5">
           <button
+            data-tour={idx === 0 ? 'btn-view' : undefined}
             onClick={() => setViewingOrder(o)}
             title="Detail Struk Order"
             className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded transition-colors"
@@ -353,6 +354,7 @@ export default function OrdersIndex({
 
           {o.status === 'PENDING' && (
             <button
+              data-tour={idx === 0 ? 'btn-approve' : undefined}
               onClick={() => handleStatusChange(o.id, 'IN_KITCHEN')}
               className="inline-flex items-center gap-1 px-2 py-1 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 rounded text-[10px] font-bold transition-colors"
             >
@@ -362,6 +364,7 @@ export default function OrdersIndex({
 
           {o.status === 'IN_KITCHEN' && (
             <button
+              data-tour={idx === 0 ? 'btn-approve' : undefined}
               onClick={() => handleStatusChange(o.id, 'SERVED')}
               className="inline-flex items-center gap-1 px-2 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded text-[10px] font-bold transition-colors"
             >
@@ -372,12 +375,14 @@ export default function OrdersIndex({
           {['PENDING', 'IN_KITCHEN', 'SERVED'].includes(o.status) && (
             <>
               <button
+                data-tour={idx === 0 ? 'btn-approve' : undefined}
                 onClick={() => openPayModal(o)}
                 className="inline-flex items-center gap-1 px-2 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-[10px] font-bold shadow-sm transition-colors"
               >
                 <CreditCard size={11} /> Bayar
               </button>
               <button
+                data-tour={idx === 0 ? 'btn-delete' : undefined}
                 onClick={() => handleStatusChange(o.id, 'CANCELLED')}
                 title="Batalkan Order"
                 className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded transition-colors"

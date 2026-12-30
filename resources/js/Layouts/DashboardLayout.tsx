@@ -1,5 +1,17 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, useMemo } from 'react';
 import { Link, router, usePage } from '@inertiajs/react';
+import { useAppTour } from '@/tour/useAppTour';
+import { getWelcomeTourSteps } from '@/tour/tourConfig';
+import OnboardingChecklist from '@/tour/OnboardingChecklist';
+import {
+  markWelcomeCompleted,
+  readTourProgress,
+  resetModuleProgress,
+  resetTourProgress,
+  setChecklistMinimized,
+  type ModuleId,
+  type TourProgressState,
+} from '@/tour/tourStorage';
 import {
   Building2, Boxes, UtensilsCrossed, ShoppingCart, Truck,
   Warehouse, MonitorPlay, Receipt, Users, LayoutDashboard,
@@ -24,6 +36,7 @@ interface NavItem {
 
 interface NavSection {
   group: string;
+  module?: string;
   items: NavItem[];
 }
 
@@ -43,12 +56,14 @@ const ACTIVE_BRANCH_KEY = 'resto_enterprise_active_branch';
 const navigationMenu: NavSection[] = [
   {
     group: 'UTAMA',
+    module: 'dashboard',
     items: [
       { title: 'Dashboard Analytics', href: '/dashboard', icon: LayoutDashboard, keywords: 'beranda home ringkasan omzet' },
     ],
   },
   {
     group: 'PERUSAHAAN & CABANG',
+    module: 'entitas',
     items: [
       {
         title: 'Pengaturan Entitas',
@@ -63,6 +78,7 @@ const navigationMenu: NavSection[] = [
   },
   {
     group: 'MASTER DATA DASAR',
+    module: 'inventaris',
     items: [
       {
         title: 'Parameter Inventaris',
@@ -78,6 +94,7 @@ const navigationMenu: NavSection[] = [
   },
   {
     group: 'PRODUK, MENU & RESEP',
+    module: 'produk',
     items: [
       {
         title: 'Master Barang (SKU)',
@@ -101,6 +118,7 @@ const navigationMenu: NavSection[] = [
   },
   {
     group: 'LOGISTIK & STOK',
+    module: 'logistik',
     items: [
       {
         title: 'Pengadaan (Procurement)',
@@ -132,6 +150,7 @@ const navigationMenu: NavSection[] = [
   },
   {
     group: 'OPERASIONAL POS',
+    module: 'pos',
     items: [
       {
         title: 'Front-of-House Setup',
@@ -156,6 +175,7 @@ const navigationMenu: NavSection[] = [
   },
   {
     group: 'KEUANGAN & AKUNTANSI',
+    module: 'keuangan',
     items: [
       {
         title: 'Buku Besar & Kas',
@@ -173,6 +193,7 @@ const navigationMenu: NavSection[] = [
   },
   {
     group: 'SDM & PELANGGAN',
+    module: 'sdm',
     items: [
       {
         title: 'HRIS & Payroll',
@@ -190,6 +211,7 @@ const navigationMenu: NavSection[] = [
   },
   {
     group: 'EKOSISTEM & INTEGRASI PLATFORM',
+    module: 'platforms',
     items: [
       {
         title: 'Hub Integrasi Multi-Platform',
@@ -254,6 +276,87 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
   const navScrollRef = useRef<HTMLDivElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const welcomeAutoTriggeredRef = useRef(false);
+
+  const isSuperAdmin = Boolean(
+    authUser?.is_super_admin ?? String(authUser?.role ?? '').toUpperCase() === 'SUPER_ADMIN'
+  );
+  const allowedModules: string[] | null = Array.isArray(authUser?.allowed_modules)
+    ? authUser.allowed_modules
+    : null;
+  const visibleNavigationMenu = useMemo(() => {
+    if (isSuperAdmin || !allowedModules) return navigationMenu;
+    return navigationMenu.filter((section) => !section.module || allowedModules.includes(section.module));
+  }, [isSuperAdmin, allowedModules]);
+  const [tourProgress, setTourProgress] = useState<TourProgressState>(() => readTourProgress());
+
+  const ensureGroupsExpanded = (groupTitles: string[]) => {
+    if (groupTitles.length > 0) {
+      setOpenSubmenu(groupTitles[0]);
+    }
+  };
+
+  const { startSimpleTour, startModuleTour, tryResumeActiveTour, stopTour } = useAppTour({
+    ensureGroupsExpanded,
+    setSidebarOpen,
+    onProgressChange: () => setTourProgress(readTourProgress()),
+  });
+
+  const handleStartWelcomeTour = () => {
+    setTourProgress(setChecklistMinimized(true));
+    void startSimpleTour(getWelcomeTourSteps(isSuperAdmin), {
+      onCompleted: () => setTourProgress(markWelcomeCompleted()),
+      onClosed: () => setTourProgress(markWelcomeCompleted()),
+    });
+  };
+
+  const handleStartModuleTour = (moduleId: ModuleId) => {
+    setTourProgress(setChecklistMinimized(true));
+    startModuleTour(moduleId);
+  };
+
+  const handleToggleChecklist = () => {
+    setTourProgress(setChecklistMinimized(!tourProgress.checklistMinimized));
+  };
+
+  const handleResetModuleTour = (moduleId: ModuleId) => {
+    if (tourProgress.activeTour?.tourId === moduleId) {
+      stopTour();
+    }
+    setTourProgress(resetModuleProgress(moduleId));
+  };
+
+  const handleResetTour = () => {
+    stopTour();
+    const fresh = resetTourProgress();
+    setTourProgress(fresh);
+    welcomeAutoTriggeredRef.current = false;
+  };
+
+  // Resume cross-page tour secara otomatis saat halaman tujuan selesai dimuat
+  useEffect(() => {
+    tryResumeActiveTour(url);
+  }, [url, tryResumeActiveTour]);
+
+  // Auto-start Welcome Tour sekali saja untuk pengguna baru saat berada di /dashboard
+  useEffect(() => {
+    const cleanUrl = url.split('?')[0];
+    if (cleanUrl !== '/dashboard') return;
+    if (welcomeAutoTriggeredRef.current) return;
+
+    const current = readTourProgress();
+    if (current.welcomeCompleted || current.activeTour) return;
+
+    welcomeAutoTriggeredRef.current = true;
+    const timer = window.setTimeout(() => {
+      void startSimpleTour(getWelcomeTourSteps(isSuperAdmin), {
+        onCompleted: () => setTourProgress(markWelcomeCompleted()),
+        onClosed: () => setTourProgress(markWelcomeCompleted()),
+      });
+    }, 550);
+
+    return () => window.clearTimeout(timer);
+  }, [url, isSuperAdmin, startSimpleTour]);
 
   const isUrlActive = (href?: string) => checkUrlActive(url, href);
 
@@ -480,6 +583,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
       {/* Sidebar */}
       <aside
+        data-tour="sidebar"
         className={`
           fixed top-0 bottom-0 left-0 z-50 w-72 bg-white border-r border-slate-200 flex flex-col transition-transform duration-300 ease-in-out
           lg:translate-x-0 ${sidebarOpen ? 'translate-x-0' : '-translate-x-full'}
@@ -510,21 +614,15 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
             <select
               value={activeBranch}
               onChange={(e) => handleBranchChange(e.target.value)}
-              className="w-full appearance-none bg-white border border-slate-300 rounded-lg pl-3 pr-8 py-2 text-xs text-slate-800 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 font-medium cursor-pointer shadow-sm"
+              disabled={!isSuperAdmin && sharedBranches.length <= 1}
+              className="w-full appearance-none bg-white border border-slate-300 rounded-lg pl-3 pr-8 py-2 text-xs text-slate-800 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 font-medium cursor-pointer shadow-sm disabled:bg-slate-100 disabled:text-slate-500 disabled:cursor-not-allowed"
             >
-              <option value="all">Semua Cabang (Global HQ)</option>
-              {sharedBranches.length > 0 ? (
-                sharedBranches.map((b) => (
-                  <option key={b.id} value={String(b.id)}>
-                    [{b.code}] {b.name}
-                  </option>
-                ))
-              ) : (
-                <>
-                  <option value="1">CK - Central Kitchen Palembang</option>
-                  <option value="2">Outlet 01 - RTA Center</option>
-                </>
-              )}
+              {isSuperAdmin && <option value="all">Semua Cabang (Global HQ)</option>}
+              {sharedBranches.map((b) => (
+                <option key={b.id} value={String(b.id)}>
+                  [{b.code}] {b.name}
+                </option>
+              ))}
             </select>
             <ChevronDown size={14} className="absolute right-3 top-2.5 text-slate-400 pointer-events-none" />
           </div>
@@ -536,7 +634,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           onScroll={handleSidebarScroll}
           className="flex-1 overflow-y-auto p-4 space-y-6 scroll-smooth"
         >
-          {navigationMenu.map((section, idx) => (
+          {visibleNavigationMenu.map((section, idx) => (
             <div key={idx} className="space-y-1.5">
               <h2 className="text-[10px] font-bold text-slate-400 tracking-wider uppercase px-3">
                 {section.group}
@@ -554,6 +652,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                       {hasChildren ? (
                         <button
                           type="button"
+                          data-tour={`nav-group-${item.title}`}
                           onClick={() => toggleSubmenu(item.title)}
                           className={`w-full flex items-center justify-between px-3 py-2 text-xs font-medium rounded-lg transition-colors ${
                             hasActiveChild || isOpen
@@ -577,6 +676,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                         <Link
                           href={item.href || '#'}
                           preserveScroll
+                          data-tour={item.href ? `nav-${item.href}` : undefined}
                           data-active-nav={isSingleActive ? 'true' : undefined}
                           className={`flex items-center gap-3 px-3 py-2 text-xs font-medium rounded-lg transition-colors ${
                             isSingleActive
@@ -602,6 +702,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                                 href={child.href}
                                 target="_blank"
                                 rel="noopener noreferrer"
+                                data-tour={`nav-${child.href}`}
                                 className="py-1.5 px-2.5 text-xs rounded transition-colors text-slate-600 hover:text-indigo-600 hover:bg-slate-100 flex items-center justify-between gap-2 group"
                               >
                                 <span className="leading-snug">{child.title}</span>
@@ -615,6 +716,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
                                 key={childIdx}
                                 href={child.href}
                                 preserveScroll
+                                data-tour={`nav-${child.href}`}
                                 data-active-nav={isChildActive ? 'true' : undefined}
                                 className={`block py-1.5 px-2.5 text-xs rounded transition-colors ${
                                   isChildActive
@@ -661,7 +763,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
       {/* Main Content Area */}
       <div className="flex-1 lg:pl-72 flex flex-col min-w-0">
-        <header className="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md sticky top-0 z-30 flex items-center justify-between gap-4 px-4 sm:px-6 shadow-sm">
+        <header data-tour="header" className="h-16 border-b border-slate-200 bg-white/90 backdrop-blur-md sticky top-0 z-30 flex items-center justify-between gap-4 px-4 sm:px-6 shadow-sm">
           {/* Left: Mobile Trigger & Active Breadcrumb */}
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -844,6 +946,19 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           </div>
         </div>
       )}
+
+      {/* Floating Onboarding Checklist (tidak mengubah layout utama) */}
+      <OnboardingChecklist
+        progress={tourProgress}
+        isSuperAdmin={isSuperAdmin}
+        allowedModules={allowedModules}
+        onToggleMinimize={handleToggleChecklist}
+        onStartWelcome={handleStartWelcomeTour}
+        onStartModule={handleStartModuleTour}
+        onResetModule={handleResetModuleTour}
+        onStopTour={stopTour}
+        onReset={handleResetTour}
+      />
     </div>
   );
 }

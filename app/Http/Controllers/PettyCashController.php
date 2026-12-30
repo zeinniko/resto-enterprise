@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Branch;
 use App\Models\PettyCash;
 use App\Models\Shift;
+use App\Support\BranchAccess;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Schema;
 use Inertia\Inertia;
@@ -13,6 +14,9 @@ class PettyCashController extends Controller
 {
     public function index(Request $request)
     {
+        $user = $request->user();
+        $branchIds = BranchAccess::resolveFilterBranchIds($request, 'branch_id');
+
         $relations = [
             'branch:id,name,code',
             'creator:id,name',
@@ -22,11 +26,8 @@ class PettyCashController extends Controller
             $relations[] = 'shift:id,opened_at,status';
         }
 
-        $baseQuery = PettyCash::query();
-
-        if ($request->filled('branch_id')) {
-            $baseQuery->where('branch_id',$request->branch_id);
-        }
+        $baseQuery = PettyCash::query()
+            ->when($branchIds !== null, fn ($q) => $q->whereIn('branch_id', $branchIds));
 
         if ($request->filled('type')) {
             $baseQuery->where('type',$request->type);
@@ -56,7 +57,7 @@ class PettyCashController extends Controller
 
         // Ringkasan saldo sesuai filter cabang & periode
         $summaryQuery = PettyCash::query()
-            ->when($request->filled('branch_id'), fn($q) => $q->where('branch_id',$request->branch_id))
+            ->when($branchIds !== null, fn ($q) => $q->whereIn('branch_id', $branchIds))
             ->when($request->filled('start_date'), fn($q) => $q->whereDate('created_at', '>=',$request->start_date))
             ->when($request->filled('end_date'), fn($q) => $q->whereDate('created_at', '<=',$request->end_date));
 
@@ -72,13 +73,14 @@ class PettyCashController extends Controller
         // Daftar shift kasir yang sedang OPEN per cabang untuk opsi sinkronisasi laci kasir
         $openShifts = Shift::with('user:id,name')
             ->where('status', 'OPEN')
+            ->when($branchIds !== null, fn ($q) => $q->whereIn('branch_id', $branchIds))
             ->select('id', 'branch_id', 'user_id', 'opened_at', 'status')
             ->latest('opened_at')
             ->get();
 
         return Inertia::render('PettyCash/Index', [
             'records'    => $records,
-            'branches'   => Branch::where('is_active', true)->select('id', 'name', 'code')->orderBy('name')->get(),
+            'branches'   => Branch::where('is_active', true)->when(!$user->isSuperAdmin(), fn ($q) => $q->whereIn('id', $user->allowedBranchIds()))->select('id', 'name', 'code')->orderBy('name')->get(),
             'openShifts' => $openShifts,
             'summary'    => [
                 'total_in'  => round($totalIn, 2),

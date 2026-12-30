@@ -8,6 +8,7 @@ use App\Models\Employee;
 use App\Models\Journal;
 use App\Models\Payroll;
 use App\Models\ServiceChargeAllocation;
+use App\Support\BranchAccess;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
@@ -18,10 +19,13 @@ class PayrollController extends Controller
 {
     public function index(Request $request)
     {
+        $filterBranchIds = BranchAccess::resolveFilterBranchIds($request, 'branch_id');
+        $allowedBranchIds = BranchAccess::allowedBranchIds($request->user());
+
         $baseQuery = Payroll::query();
 
-        if ($request->filled('branch_id')) {
-            $baseQuery->where('branch_id', $request->branch_id);
+        if ($filterBranchIds !== null) {
+            $baseQuery->whereIn('branch_id', $filterBranchIds);
         }
 
         if ($request->filled('period')) {
@@ -45,7 +49,7 @@ class PayrollController extends Controller
 
         // Ringkasan KPI Penggajian sesuai filter cabang & periode
         $summaryQuery = Payroll::query()
-            ->when($request->filled('branch_id'), fn($q) => $q->where('branch_id', $request->branch_id))
+            ->when($filterBranchIds !== null, fn($q) => $q->whereIn('branch_id', $filterBranchIds))
             ->when($request->filled('period'), fn($q) => $q->where('period', $request->period));
 
         $totalNetSalary = (float) (clone $summaryQuery)->sum('net_salary');
@@ -66,12 +70,14 @@ class PayrollController extends Controller
             ->withQueryString();
 
         $employees = Employee::where('is_active', true)
+            ->when($allowedBranchIds !== null, fn ($q) => $q->whereIn('branch_id', $allowedBranchIds))
             ->select('id', 'name', 'employee_code', 'nik', 'basic_salary', 'branch_id')
             ->with('branch:id,name,code')
             ->orderBy('name', 'asc')
             ->get();
 
         $serviceCharges = ServiceChargeAllocation::select('id', 'branch_id', 'period', 'total_amount_allocated', 'status')
+            ->when($allowedBranchIds !== null, fn ($q) => $q->whereIn('branch_id', $allowedBranchIds))
             ->orderByDesc('period')
             ->get();
 
@@ -85,7 +91,11 @@ class PayrollController extends Controller
             'payrolls'       => $payrolls,
             'employees'      => $employees,
             'serviceCharges' => $serviceCharges,
-            'branches'       => Branch::where('is_active', true)->select('id', 'name', 'code')->orderBy('name')->get(),
+            'branches'       => Branch::where('is_active', true)
+                ->when($allowedBranchIds !== null, fn ($q) => $q->whereIn('id', $allowedBranchIds))
+                ->select('id', 'name', 'code')
+                ->orderBy('name')
+                ->get(),
             'cashAccounts'   => $cashAccounts,
             'summary'        => [
                 'total_net'     => round($totalNetSalary, 2),
@@ -134,6 +144,7 @@ class PayrollController extends Controller
 
         DB::transaction(function () use ($validated, $basic, $overtime, $scBonus, $deductions, $netSalary, $request) {
             $employee = Employee::findOrFail($validated['employee_id']);
+            BranchAccess::assertBranchAllowed($request->user(), (int) $employee->branch_id);
 
             $payroll = Payroll::create([
                 'employee_id'                  => $employee->id,
@@ -160,6 +171,8 @@ class PayrollController extends Controller
 
     public function update(Request $request, Payroll $payroll)
     {
+        BranchAccess::assertBranchAllowed($request->user(), (int) $payroll->branch_id);
+
         $validated = $request->validate([
             'employee_id'                  => 'required|exists:employees,id',
             'period'                       => [
@@ -195,6 +208,7 @@ class PayrollController extends Controller
 
         DB::transaction(function () use ($payroll, $validated, $basic, $overtime, $scBonus, $deductions, $netSalary, $request) {
             $employee = Employee::findOrFail($validated['employee_id']);
+            BranchAccess::assertBranchAllowed($request->user(), (int) $employee->branch_id);
 
             $paidAt = $payroll->paid_at;
             if ($validated['status'] === 'PAID' && !$paidAt) {
@@ -227,6 +241,8 @@ class PayrollController extends Controller
 
     public function destroy(Payroll $payroll)
     {
+        BranchAccess::assertBranchAllowed(request()->user(), (int) $payroll->branch_id);
+
         if ($payroll->status === 'PAID') {
             return redirect()->back()->withErrors([
                 'message' => 'Slip gaji yang sudah berstatus PAID tidak dapat dihapus langsung.',

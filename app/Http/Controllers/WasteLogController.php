@@ -9,6 +9,7 @@ use App\Models\StockMovement;
 use App\Models\StorageLocation;
 use App\Models\Unit;
 use App\Models\WasteLog;
+use App\Support\BranchAccess;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -18,6 +19,9 @@ class WasteLogController extends Controller
 {
     public function index(Request $request)
     {
+        $user = $request->user();
+        $branchIds = BranchAccess::resolveFilterBranchIds($request, 'branch_id');
+
         $query = WasteLog::with([
             'branch:id,name,code',
             'storageLocation:id,name',
@@ -25,7 +29,7 @@ class WasteLogController extends Controller
             'stockBatch:id,batch_number,exp_date',
             'unit:id,name,symbol',
             'logger:id,name',
-        ]);
+        ])->when($branchIds !== null, fn ($q) => $q->whereIn('branch_id', $branchIds));
 
         if ($request->filled('search')) {
             $search =$request->search;
@@ -54,6 +58,7 @@ class WasteLogController extends Controller
 
         // Ringkasan stok aktif per cabang-lokasi-item untuk info real-time di form modal
         $availableStocks = StockBatch::where('current_qty', '>', 0)
+            ->when($branchIds !== null, fn ($q) => $q->whereIn('branch_id', $branchIds))
             ->select(
                 'branch_id',
                 'storage_location_id',
@@ -65,8 +70,8 @@ class WasteLogController extends Controller
 
         return Inertia::render('WasteLogs/Index', [
             'wasteLogs'        => $wasteLogs,
-            'branches'         => Branch::where('is_active', true)->select('id', 'name', 'code')->orderBy('name')->get(),
-            'storageLocations' => StorageLocation::where('is_active', true)->select('id', 'branch_id', 'name')->orderBy('name')->get(),
+            'branches'         => Branch::where('is_active', true)->when(!$user->isSuperAdmin(), fn ($q) => $q->whereIn('id', $user->allowedBranchIds()))->select('id', 'name', 'code')->orderBy('name')->get(),
+            'storageLocations' => StorageLocation::where('is_active', true)->when($branchIds !== null, fn ($q) => $q->whereIn('branch_id', $branchIds))->select('id', 'branch_id', 'name')->orderBy('name')->get(),
             'items'            => Item::with('primaryUnit:id,name,symbol')
                                     ->where('is_active', true)
                                     ->select('id', 'name', 'sku', 'primary_unit_id')

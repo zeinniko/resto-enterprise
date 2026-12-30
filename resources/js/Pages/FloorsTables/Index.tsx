@@ -456,7 +456,7 @@ export default function FloorsTablesIndex({
       <Head title="Layout Meja, Denah & Barcode" />
 
       {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
+      <div data-tour="page-header" className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
         <div className="flex-1 min-w-0">
           <h1 className="text-xl font-bold text-slate-900 tracking-tight">
             Denah Lantai, Posisi Meja & QR Barcode
@@ -477,6 +477,7 @@ export default function FloorsTablesIndex({
           </button>
           <button
             type="button"
+            data-tour="btn-add"
             onClick={() => openTableModal()}
             disabled={floorsList.length === 0}
             className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold text-xs rounded-lg shadow-sm shadow-indigo-200 whitespace-nowrap transition-colors"
@@ -488,7 +489,7 @@ export default function FloorsTablesIndex({
       </div>
 
       {/* Filter Cabang, Kontrol Accordion & Legenda */}
-      <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm mb-6 flex flex-wrap items-center justify-between gap-3">
+      <div data-tour="page-filter" className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm mb-6 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
           <Filter size={15} className="text-slate-400 shrink-0" />
           <select

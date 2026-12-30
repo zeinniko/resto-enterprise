@@ -9,6 +9,7 @@ use App\Models\StockCount;
 use App\Models\StockMovement;
 use App\Models\StorageLocation;
 use App\Models\Unit;
+use App\Support\BranchAccess;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -18,6 +19,9 @@ class StockCountController extends Controller
 {
     public function index(Request $request)
     {
+        $user = $request->user();
+        $branchIds = BranchAccess::resolveFilterBranchIds($request, 'branch_id');
+
         $query = StockCount::with([
             'branch:id,name,code',
             'storageLocation:id,name',
@@ -25,7 +29,8 @@ class StockCountController extends Controller
             'approver:id,name',
             'details.item:id,name,sku',
             'details.unit:id,name,symbol',
-        ])->withSum('details as total_variance_cost', 'variance_cost');
+        ])->withSum('details as total_variance_cost', 'variance_cost')
+          ->when($branchIds !== null, fn ($q) => $q->whereIn('branch_id', $branchIds));
 
         if ($request->filled('search')) {
             $search =$request->search;
@@ -47,6 +52,7 @@ class StockCountController extends Controller
 
         // Snapshot stok sistem per cabang-lokasi-item untuk kalkulasi real-time di modal
         $systemStocks = StockBatch::where('current_qty', '>', 0)
+            ->when($branchIds !== null, fn ($q) => $q->whereIn('branch_id', $branchIds))
             ->select(
                 'branch_id',
                 'storage_location_id',
@@ -58,8 +64,8 @@ class StockCountController extends Controller
 
         return Inertia::render('StockCounts/Index', [
             'stockCounts'      => $stockCounts,
-            'branches'         => Branch::where('is_active', true)->select('id', 'name', 'code')->orderBy('name')->get(),
-            'storageLocations' => StorageLocation::where('is_active', true)->select('id', 'branch_id', 'name')->orderBy('name')->get(),
+            'branches'         => Branch::where('is_active', true)->when(!$user->isSuperAdmin(), fn ($q) => $q->whereIn('id', $user->allowedBranchIds()))->select('id', 'name', 'code')->orderBy('name')->get(),
+            'storageLocations' => StorageLocation::where('is_active', true)->when($branchIds !== null, fn ($q) => $q->whereIn('branch_id', $branchIds))->select('id', 'branch_id', 'name')->orderBy('name')->get(),
             'items'            => Item::with('primaryUnit:id,name,symbol')
                                     ->where('is_active', true)
                                     ->select('id', 'name', 'sku', 'primary_unit_id')

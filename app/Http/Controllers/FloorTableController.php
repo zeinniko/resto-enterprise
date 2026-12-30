@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Branch;
 use App\Models\Floor;
 use App\Models\Table;
+use App\Support\BranchAccess;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -15,19 +16,22 @@ class FloorTableController extends Controller
 {
     public function index(Request $request)
     {
+        $user = $request->user();
+        $branchIds = BranchAccess::resolveFilterBranchIds($request, 'branch_id');
+
         // Auto-isi barcode_code untuk meja lama yang masih kosong
         Table::whereNull('barcode_code')->each(function (Table $t) {
             $t->update(['barcode_code' => 'TBL-' . strtoupper(Str::random(6))]);
         });
 
-        $query = Floor::with(['branch', 'tables']);
-
-        if ($request->branch_id) {
-            $query->where('branch_id', $request->branch_id);
-        }
+        $query = Floor::with(['branch', 'tables'])
+            ->when($branchIds !== null, fn ($q) => $q->whereIn('branch_id', $branchIds));
 
         $floors = $query->orderBy('id')->get();
-        $branches = Branch::where('is_active', true)->select('id', 'name', 'code')->get();
+        $branches = Branch::where('is_active', true)
+            ->when(!$user->isSuperAdmin(), fn ($q) => $q->whereIn('id', $user->allowedBranchIds()))
+            ->select('id', 'name', 'code')
+            ->get();
 
         return Inertia::render('FloorsTables/Index', [
             'floors' => $floors,
@@ -43,6 +47,7 @@ class FloorTableController extends Controller
             'name' => 'required|string|max:255',
             'layout_image' => 'nullable|image|mimes:jpg,jpeg,png,webp|max:5120',
         ]);
+        BranchAccess::assertBranchAllowed($request->user(), (int) $validated['branch_id']);
 
         $imagePath = null;
         if ($request->hasFile('layout_image')) {
@@ -60,6 +65,7 @@ class FloorTableController extends Controller
 
     public function updateFloorLayout(Request $request, Floor $floor)
     {
+        BranchAccess::assertBranchAllowed($request->user(), (int) $floor->branch_id);
         $request->validate([
             'layout_image' => 'required|image|mimes:jpg,jpeg,png,webp|max:5120',
         ]);
@@ -76,6 +82,7 @@ class FloorTableController extends Controller
 
     public function removeFloorLayout(Floor $floor)
     {
+        BranchAccess::assertBranchAllowed(request()->user(), (int) $floor->branch_id);
         if ($floor->layout_image && Storage::disk('public')->exists($floor->layout_image)) {
             Storage::disk('public')->delete($floor->layout_image);
         }

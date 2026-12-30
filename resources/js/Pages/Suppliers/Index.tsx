@@ -135,9 +135,10 @@ export default function SuppliersIndex({ suppliers, filters = {} }: Props) {
     {
       header: 'Aksi',
       align: 'right',
-      cell: (sup) => (
-        <div className="flex items-center justify-end gap-1">
+      cell: (sup, idx) => (
+        <div data-tour={idx === 0 ? 'row-actions' : undefined} className="flex items-center justify-end gap-1">
           <button
+            data-tour={idx === 0 ? 'btn-edit' : undefined}
             onClick={() => handleOpenModal(sup)}
             className="p-1.5 text-slate-400 hover:text-indigo-600 rounded-lg hover:bg-slate-100 transition-colors"
             title="Edit"
@@ -145,6 +146,7 @@ export default function SuppliersIndex({ suppliers, filters = {} }: Props) {
             <Edit3 size={15} />
           </button>
           <button
+            data-tour={idx === 0 ? 'btn-delete' : undefined}
             onClick={() => handleDelete(sup)}
             className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-slate-100 transition-colors"
             title="Hapus"
@@ -162,7 +164,7 @@ export default function SuppliersIndex({ suppliers, filters = {} }: Props) {
     <DashboardLayout>
       <Head title="Master Supplier" />
 
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+      <div data-tour="page-header" className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
         <div>
           <h1 className="text-xl font-bold text-slate-900 tracking-tight">Master Supplier</h1>
           <p className="text-xs text-slate-500 mt-1">
@@ -170,6 +172,7 @@ export default function SuppliersIndex({ suppliers, filters = {} }: Props) {
           </p>
         </div>
         <button
+          data-tour="btn-add"
           onClick={() => handleOpenModal(null)}
           className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-xs rounded-lg transition-colors shadow-sm shadow-indigo-200"
         >
@@ -201,18 +204,18 @@ export default function SuppliersIndex({ suppliers, filters = {} }: Props) {
         submitLabel="Simpan Supplier"
         maxWidth="lg"
       >
-        <div className="grid grid-cols-2 gap-4">
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Kode Supplier *</label>
-            <input
-              type="text"
-              value={data.code}
-              onChange={(e) => setData('code', e.target.value.toUpperCase())}
-              placeholder="Masukkan kode unik supplier"
-              className="w-full px-3 py-2 text-xs bg-slate-50 border border-slate-300 rounded-lg font-mono uppercase focus:bg-white focus:outline-none focus:border-indigo-500"
-            />
-            {errors.code && <p className="text-[10px] text-rose-500 mt-1">{errors.code}</p>}
-          </div>
+        <div className={editingSupplier ? 'grid grid-cols-2 gap-4' : ''}>
+          {editingSupplier && (
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Kode Supplier *</label>
+              <input
+                type="text"
+                value={data.code}
+                disabled
+                className="w-full px-3 py-2 text-xs bg-slate-100 border border-slate-200 text-slate-500 rounded-lg font-mono uppercase cursor-not-allowed"
+              />
+            </div>
+          )}
 
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">

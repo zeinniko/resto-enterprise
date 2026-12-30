@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Branch;
 use App\Models\StockBatch;
+use App\Support\BranchAccess;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
@@ -12,6 +13,9 @@ class StockBatchController extends Controller
 {
     public function index(Request $request)
     {
+        $user = $request->user();
+        $branchIds = BranchAccess::resolveFilterBranchIds($request, 'branch_id');
+
         $query = StockBatch::with([
             'branch:id,name,code',
             'storageLocation:id,name',
@@ -19,7 +23,7 @@ class StockBatchController extends Controller
             'unit:id,name,symbol',
             'goodsReceiptItem.goodsReceipt:id,receipt_number',
             'productionOrder:id,production_number',
-        ]);
+        ])->when($branchIds !== null, fn ($q) => $q->whereIn('branch_id', $branchIds));
 
         if ($request->filled('search')) {
             $search =$request->search;
@@ -76,7 +80,7 @@ class StockBatchController extends Controller
 
         return Inertia::render('StockBatches/Index', [
             'stockBatches' => $stockBatches,
-            'branches'     => Branch::where('is_active', true)->select('id', 'name', 'code')->orderBy('name')->get(),
+            'branches'     => Branch::where('is_active', true)->when(!$user->isSuperAdmin(), fn ($q) => $q->whereIn('id', $user->allowedBranchIds()))->select('id', 'name', 'code')->orderBy('name')->get(),
             'summary'      => $summary,
             'filters'      => [
                 'search'        => $request->search ?? '',

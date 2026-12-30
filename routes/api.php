@@ -89,7 +89,9 @@ Route::get('/kiosk/orders/{orderNumber}/receipt', [KioskController::class, 'rece
 // =========================================================================
 // 3. PLATFORM KITCHEN DISPLAY SYSTEM / KDS DAPUR (Monitor Dapur & Bar)
 // =========================================================================
-Route::prefix('kds')->group(function () {
+Route::post('/kds/login', [KdsController::class, 'login'])->middleware('throttle:10,1');
+
+Route::middleware(['auth:sanctum', 'kds'])->prefix('kds')->group(function () {
     Route::get('/bootstrap', [KdsController::class, 'bootstrap']);
     Route::get('/orders', [KdsController::class, 'orders']);
     Route::patch('/order-items/{orderItem}/status', [KdsController::class, 'updateItemStatus']);

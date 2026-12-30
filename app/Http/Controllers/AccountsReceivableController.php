@@ -6,6 +6,7 @@ use App\Models\AccountsReceivable;
 use App\Models\Branch;
 use App\Models\ChartOfAccount;
 use App\Models\Journal;
+use App\Support\BranchAccess;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -15,11 +16,11 @@ class AccountsReceivableController extends Controller
 {
     public function index(Request $request)
     {
-        $baseQuery = AccountsReceivable::query();
+        $user = $request->user();
+        $branchIds = BranchAccess::resolveFilterBranchIds($request, 'branch_id');
 
-        if ($request->filled('branch_id')) {
-            $baseQuery->where('branch_id',$request->branch_id);
-        }
+        $baseQuery = AccountsReceivable::query()
+            ->when($branchIds !== null, fn ($q) => $q->whereIn('branch_id', $branchIds));
 
         if ($request->filled('status')) {
             if ($request->status === 'OVERDUE') {$baseQuery->whereIn('status', ['UNPAID', 'PARTIAL'])
@@ -44,7 +45,7 @@ class AccountsReceivableController extends Controller
 
         // Ringkasan KPI Piutang sesuai filter cabang
         $summaryQuery = AccountsReceivable::query()
-            ->when($request->filled('branch_id'), fn($q) => $q->where('branch_id',$request->branch_id));
+            ->when($branchIds !== null, fn ($q) => $q->whereIn('branch_id', $branchIds));
 
         $totalUnsettled = (float) (clone$summaryQuery)
             ->whereIn('status', ['UNPAID', 'PARTIAL'])

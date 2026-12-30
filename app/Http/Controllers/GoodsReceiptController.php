@@ -8,6 +8,7 @@ use App\Models\PurchaseOrder;
 use App\Models\StockBatch;
 use App\Models\StockMovement;
 use App\Models\StorageLocation;
+use App\Support\BranchAccess;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Inertia\Inertia;
@@ -16,6 +17,8 @@ class GoodsReceiptController extends Controller
 {
     public function index(Request $request)
     {
+        $branchIds = BranchAccess::resolveFilterBranchIds($request, 'branch_id');
+
         $query = GoodsReceipt::with([
             'branch:id,name,code',
             'receiver:id,name',
@@ -24,7 +27,7 @@ class GoodsReceiptController extends Controller
             'items.item:id,name,sku',
             'items.storageLocation:id,name',
             'items.unit:id,name,symbol',
-        ]);
+        ])->when($branchIds !== null, fn ($q) => $q->whereIn('branch_id', $branchIds));
 
         if ($request->filled('search')) {
             $search =$request->search;
@@ -45,6 +48,7 @@ class GoodsReceiptController extends Controller
             'items.unit:id,name,symbol',
         ])
             ->whereIn('status', ['ORDERED', 'PARTIAL'])
+            ->when($branchIds !== null, fn ($q) => $q->whereIn('branch_id', $branchIds))
             ->latest()
             ->get()
             ->map(function ($po) {
@@ -64,6 +68,7 @@ class GoodsReceiptController extends Controller
             });
 
         $storageLocations = StorageLocation::where('is_active', true)
+            ->when($branchIds !== null, fn ($q) => $q->whereIn('branch_id', $branchIds))
             ->orderBy('name')
             ->get();
 
@@ -93,6 +98,7 @@ class GoodsReceiptController extends Controller
         ]);
 
         $po = PurchaseOrder::with('items')->findOrFail($validated['purchase_order_id']);
+        BranchAccess::assertBranchAllowed($request->user(), (int) $po->branch_id);
 
         if (!in_array($po->status, ['ORDERED', 'PARTIAL'])) {
             return redirect()->back()->withErrors([

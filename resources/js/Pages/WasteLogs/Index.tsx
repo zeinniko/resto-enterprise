@@ -294,7 +294,7 @@ export default function WasteLogsIndex({
       <Head title="Pencatatan Waste" />
 
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+      <div data-tour="page-header" className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
         <div>
           <h1 className="text-xl font-bold text-slate-900 tracking-tight">
             Pencatatan Waste / Kerusakan
@@ -305,6 +305,7 @@ export default function WasteLogsIndex({
           </p>
         </div>
         <button
+          data-tour="btn-add"
           onClick={openModal}
           className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-xs rounded-lg shadow-sm shadow-indigo-200 transition-colors"
         >

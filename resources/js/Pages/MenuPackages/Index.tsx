@@ -136,7 +136,7 @@ export default function MenuPackagesIndex({
       <Head title="Paket Combo & Bundling" />
 
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+      <div data-tour="page-header" className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
         <div>
           <h1 className="text-xl font-bold text-slate-900 tracking-tight">
             Paket Combo & Bundling Menu
@@ -146,6 +146,7 @@ export default function MenuPackagesIndex({
           </p>
         </div>
         <button
+          data-tour="btn-add"
           onClick={() => handleOpenModal(null)}
           className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-xs rounded-lg transition-colors shadow-sm shadow-indigo-200"
         >
@@ -155,7 +156,7 @@ export default function MenuPackagesIndex({
       </div>
 
       {/* Search Bar */}
-      <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm mb-6">
+      <div data-tour="page-search" className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm mb-6">
         <form onSubmit={handleSearch} className="relative w-full sm:w-80">
           <input
             type="text"
@@ -169,9 +170,9 @@ export default function MenuPackagesIndex({
       </div>
 
       {/* Grid Cards */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div data-tour="page-table" className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {listData.length > 0 ? (
-          listData.map((pkg) => (
+          listData.map((pkg, idx) => (
             <div
               key={pkg.id}
               className="bg-white rounded-xl border border-slate-200 p-5 shadow-sm space-y-4"
@@ -197,8 +198,9 @@ export default function MenuPackagesIndex({
                     Rp {Number(pkg.package_price).toLocaleString('id-ID')}
                   </p>
                 </div>
-                <div className="flex items-center gap-1">
+                <div data-tour={idx === 0 ? 'row-actions' : undefined} className="flex items-center gap-1">
                   <button
+                    data-tour={idx === 0 ? 'btn-edit' : undefined}
                     onClick={() => handleOpenModal(pkg)}
                     className="p-1.5 text-slate-400 hover:text-indigo-600 rounded hover:bg-slate-100 transition-colors"
                     title="Edit"
@@ -206,6 +208,7 @@ export default function MenuPackagesIndex({
                     <Edit3 size={15} />
                   </button>
                   <button
+                    data-tour={idx === 0 ? 'btn-delete' : undefined}
                     onClick={() => handleDelete(pkg)}
                     className="p-1.5 text-slate-400 hover:text-rose-600 rounded hover:bg-slate-100 transition-colors"
                     title="Hapus"

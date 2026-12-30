@@ -130,9 +130,10 @@ export default function DiscountsIndex({
     {
       header: 'Aksi',
       align: 'right',
-      cell: (d) => (
-        <div className="inline-flex items-center justify-end gap-1">
+      cell: (d, idx) => (
+        <div data-tour={idx === 0 ? 'row-actions' : undefined} className="inline-flex items-center justify-end gap-1">
           <button
+            data-tour={idx === 0 ? 'btn-edit' : undefined}
             onClick={() => handleOpenModal(d)}
             title="Edit Diskon"
             className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded transition-colors"
@@ -140,6 +141,7 @@ export default function DiscountsIndex({
             <Edit3 size={15} />
           </button>
           <button
+            data-tour={idx === 0 ? 'btn-delete' : undefined}
             onClick={() => handleDelete(d)}
             title="Hapus Diskon"
             className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded transition-colors"
@@ -177,7 +179,7 @@ export default function DiscountsIndex({
       <Head title="Manajemen Diskon" />
 
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+      <div data-tour="page-header" className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
         <div>
           <h1 className="text-xl font-bold text-slate-900 tracking-tight">
             Manajemen Diskon & Promosi
@@ -187,6 +189,7 @@ export default function DiscountsIndex({
           </p>
         </div>
         <button
+          data-tour="btn-add"
           onClick={() => handleOpenModal(null)}
           className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs rounded-lg shadow-sm shadow-indigo-200 transition-colors"
         >

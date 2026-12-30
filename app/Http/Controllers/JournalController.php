@@ -6,6 +6,7 @@ use App\Models\Branch;
 use App\Models\ChartOfAccount;
 use App\Models\CostCenter;
 use App\Models\Journal;
+use App\Support\BranchAccess;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -15,6 +16,9 @@ class JournalController extends Controller
 {
     public function index(Request $request)
     {
+        $user = $request->user();
+        $branchIds = BranchAccess::resolveFilterBranchIds($request, 'branch_id');
+
         $hasCostCenter = Schema::hasColumn('journal_entries', 'cost_center_id');
 
         $relations = [
@@ -28,7 +32,8 @@ class JournalController extends Controller
 
         $query = Journal::with($relations)
             ->withSum('entries as total_debit', 'debit')
-            ->withSum('entries as total_credit', 'credit');
+            ->withSum('entries as total_credit', 'credit')
+            ->when($branchIds !== null, fn ($q) => $q->whereIn('branch_id', $branchIds));
 
         if ($request->filled('search')) {
             $search =$request->search;
@@ -57,7 +62,7 @@ class JournalController extends Controller
 
         return Inertia::render('Journals/Index', [
             'journals'      => $journals,
-            'branches'      => Branch::where('is_active', true)->select('id', 'name', 'code')->orderBy('name')->get(),
+            'branches'      => Branch::where('is_active', true)->when(!$user->isSuperAdmin(), fn ($q) => $q->whereIn('id', $user->allowedBranchIds()))->select('id', 'name', 'code')->orderBy('name')->get(),
             'accounts'      => ChartOfAccount::where('is_active', true)->select('id', 'code', 'name', 'type')->orderBy('code')->get(),
             'costCenters'   => $hasCostCenter ? CostCenter::where('is_active', true)->select('id', 'name', 'code')->orderBy('name')->get() : [],
             'hasCostCenter' => $hasCostCenter,
@@ -78,6 +83,7 @@ class JournalController extends Controller
             'items.*.debit'               => 'required|numeric|min:0',
             'items.*.credit'              => 'required|numeric|min:0',
         ]);
+        BranchAccess::assertBranchAllowed($request->user(), (int) $validated['branch_id']);
 
         // Validasi tiap baris tidak boleh bernilai 0 di keduanya atau terisi di keduanya sekaligus
         foreach ($validated['items'] as $idx =>$row) {

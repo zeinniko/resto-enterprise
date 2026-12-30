@@ -27,6 +27,7 @@
         "vite": "^7.0.7"
     },
     "dependencies": {
+        "driver.js": "^1.14.0",
         "lucide-react": "^1.61.0"
     }
 }

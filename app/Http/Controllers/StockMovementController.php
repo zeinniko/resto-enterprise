@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Branch;
 use App\Models\StockMovement;
+use App\Support\BranchAccess;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 
@@ -11,6 +12,9 @@ class StockMovementController extends Controller
 {
     public function index(Request $request)
     {
+        $user = $request->user();
+        $branchIds = BranchAccess::resolveFilterBranchIds($request, 'branch_id');
+
         $query = StockMovement::with([
             'branch:id,name,code',
             'item:id,name,sku',
@@ -20,7 +24,7 @@ class StockMovementController extends Controller
             'unit:id,name,symbol',
             'creator:id,name',
             'reference',
-        ]);
+        ])->when($branchIds !== null, fn ($q) => $q->whereIn('branch_id', $branchIds));
 
         if ($request->filled('search')) {
             $search = $request->search;
@@ -75,7 +79,7 @@ class StockMovementController extends Controller
 
         return Inertia::render('StockMovements/Index', [
             'movements' => $movements,
-            'branches'  => Branch::where('is_active', true)->select('id', 'name', 'code')->orderBy('name')->get(),
+            'branches'  => Branch::where('is_active', true)->when(!$user->isSuperAdmin(), fn ($q) => $q->whereIn('id', $user->allowedBranchIds()))->select('id', 'name', 'code')->orderBy('name')->get(),
             'filters'   => $request->only(['search', 'movement_type', 'branch_id', 'date_from', 'date_to']),
         ]);
     }

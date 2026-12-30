@@ -6,6 +6,7 @@ use App\Models\AccountsPayable;
 use App\Models\Branch;
 use App\Models\ChartOfAccount;
 use App\Models\Journal;
+use App\Support\BranchAccess;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -15,11 +16,11 @@ class AccountsPayableController extends Controller
 {
     public function index(Request $request)
     {
-        $baseQuery = AccountsPayable::query();
+        $user = $request->user();
+        $branchIds = BranchAccess::resolveFilterBranchIds($request, 'branch_id');
 
-        if ($request->filled('branch_id')) {
-            $baseQuery->where('branch_id', $request->branch_id);
-        }
+        $baseQuery = AccountsPayable::query()
+            ->when($branchIds !== null, fn ($q) => $q->whereIn('branch_id', $branchIds));
 
         if ($request->filled('status')) {
             if ($request->status === 'OVERDUE') {
@@ -40,7 +41,7 @@ class AccountsPayableController extends Controller
 
         // Ringkasan KPI Hutang sesuai filter cabang
         $summaryQuery = AccountsPayable::query()
-            ->when($request->filled('branch_id'), fn($q) => $q->where('branch_id', $request->branch_id));
+            ->when($branchIds !== null, fn ($q) => $q->whereIn('branch_id', $branchIds));
 
         $totalUnpaidRemaining = (float) (clone $summaryQuery)
             ->whereIn('status', ['UNPAID', 'PARTIAL'])
@@ -76,7 +77,7 @@ class AccountsPayableController extends Controller
         return Inertia::render('AccountsPayable/Index', [
             'payables'     => $payables,
             'cashAccounts' => $cashAccounts,
-            'branches'     => Branch::where('is_active', true)->select('id', 'name', 'code')->orderBy('name')->get(),
+            'branches'     => Branch::where('is_active', true)->when(!$user->isSuperAdmin(), fn ($q) => $q->whereIn('id', $user->allowedBranchIds()))->select('id', 'name', 'code')->orderBy('name')->get(),
             'summary'      => [
                 'unpaid_remaining'  => round($totalUnpaidRemaining, 2),
                 'overdue_remaining' => round($totalOverdueRemaining, 2),
@@ -88,6 +89,7 @@ class AccountsPayableController extends Controller
 
     public function pay(Request $request, AccountsPayable $accountsPayable)
     {
+        BranchAccess::assertBranchAllowed($request->user(), (int) $accountsPayable->branch_id);
         $validated = $request->validate([
             'payment_amount'  => 'required|numeric|gt:0',
             'cash_account_id' => 'required|exists:chart_of_accounts,id',

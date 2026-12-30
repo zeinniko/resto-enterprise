@@ -31,14 +31,20 @@ class AuthenticatedSessionController extends Controller
         $request->session()->regenerate();
 
         $user = $request->user();
-        $role = strtolower((string) ($user->role ?? ''));
 
-        if (in_array($role, ['cashier', 'kasir', 'pos'], true)) {
-            $request->session()->forget('url.intended');
-            return redirect()->route('platforms.pos-app');
+        if (!$user || !$user->canAccessWebBackoffice()) {
+            Auth::guard('web')->logout();
+            $request->session()->invalidate();
+            $request->session()->regenerateToken();
+
+            throw ValidationException::withMessages([
+                'email' => 'Akun Kasir dan Waiter tidak memiliki akses ke panel web backoffice.',
+            ]);
         }
 
-        return redirect()->intended(route('dashboard', absolute: false));
+        $request->session()->forget('url.intended');
+
+        return redirect()->route($user->defaultBackofficeRoute());
     }
 
     /**

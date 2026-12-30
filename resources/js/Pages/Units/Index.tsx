@@ -124,9 +124,10 @@ export default function UnitsIndex({ units, allUnits = [], conversions = [], fil
     {
       header: 'Aksi',
       align: 'right',
-      cell: (u) => (
-        <div className="flex items-center justify-end gap-1">
+      cell: (u, idx) => (
+        <div data-tour={idx === 0 ? 'row-actions' : undefined} className="flex items-center justify-end gap-1">
           <button
+            data-tour={idx === 0 ? 'btn-edit' : undefined}
             onClick={() => handleOpenUnitModal(u)}
             className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-slate-100 rounded-lg transition-colors"
             title="Edit"
@@ -134,6 +135,7 @@ export default function UnitsIndex({ units, allUnits = [], conversions = [], fil
             <Edit3 size={15} />
           </button>
           <button
+            data-tour={idx === 0 ? 'btn-delete' : undefined}
             onClick={() => handleDeleteUnit(u)}
             className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-slate-100 rounded-lg transition-colors"
             title="Hapus"
@@ -152,7 +154,7 @@ export default function UnitsIndex({ units, allUnits = [], conversions = [], fil
       <Head title="Satuan & Konversi Unit" />
 
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+      <div data-tour="page-header" className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
         <div>
           <h1 className="text-xl font-bold text-slate-900 tracking-tight">Satuan & Konversi Unit</h1>
           <p className="text-xs text-slate-500 mt-1">
@@ -168,6 +170,7 @@ export default function UnitsIndex({ units, allUnits = [], conversions = [], fil
             Tambah Konversi
           </button>
           <button
+            data-tour="btn-add"
             onClick={() => handleOpenUnitModal(null)}
             className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-xs rounded-lg transition-colors shadow-sm shadow-indigo-200"
           >

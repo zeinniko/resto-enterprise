@@ -1,0 +1,119 @@
+/* Override khusus class milik Driver.js agar selaras dengan tema Dashboard Resto-Enterprise */
+
+.driver-popover.resto-driver-popover {
+  background-color: #ffffff;
+  color: #0f172a;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.875rem;
+  box-shadow:
+    0 20px 25px -5px rgba(15, 23, 42, 0.14),
+    0 8px 10px -6px rgba(15, 23, 42, 0.08);
+  padding: 1rem 1.125rem;
+  min-width: 280px;
+  max-width: min(360px, calc(100vw - 24px));
+  font-family: inherit;
+}
+
+.driver-popover.resto-driver-popover .driver-popover-title {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: #0f172a;
+  line-height: 1.35;
+  padding-right: 1.25rem;
+}
+
+.driver-popover.resto-driver-popover .driver-popover-description {
+  font-size: 0.78rem;
+  color: #475569;
+  line-height: 1.55;
+  margin-top: 0.375rem;
+}
+
+.driver-popover.resto-driver-popover .driver-popover-close-btn {
+  color: #94a3b8;
+  transition: color 0.15s ease;
+}
+
+.driver-popover.resto-driver-popover .driver-popover-close-btn:hover,
+.driver-popover.resto-driver-popover .driver-popover-close-btn:focus {
+  color: #0f172a;
+}
+
+.driver-popover.resto-driver-popover .driver-popover-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: nowrap;
+  margin-top: 0.875rem;
+  padding-top: 0.625rem;
+  border-top: 1px solid #f1f5f9;
+}
+
+.driver-popover.resto-driver-popover .driver-popover-progress-text {
+  font-size: 12px;
+  font-weight: 600;
+  color: #64748b;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.driver-popover.resto-driver-popover .driver-popover-navigation-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.driver-popover.resto-driver-popover .driver-popover-navigation-btns button {
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  padding: 6px 12px;
+  border-radius: 0.5rem;
+  text-shadow: none;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.driver-popover.resto-driver-popover .driver-popover-prev-btn {
+  background-color: #f8fafc;
+  color: #334155;
+  border: 1px solid #cbd5e1;
+}
+
+.driver-popover.resto-driver-popover .driver-popover-prev-btn:hover {
+  background-color: #f1f5f9;
+  color: #0f172a;
+}
+
+.driver-popover.resto-driver-popover .driver-popover-next-btn,
+.driver-popover.resto-driver-popover .driver-popover-done-btn {
+  background-color: #4f46e5;
+  color: #ffffff;
+  border: 1px solid #4f46e5;
+}
+
+.driver-popover.resto-driver-popover .driver-popover-next-btn:hover,
+.driver-popover.resto-driver-popover .driver-popover-done-btn:hover {
+  background-color: #4338ca;
+  border-color: #4338ca;
+}
+
+.driver-popover.resto-driver-popover .driver-popover-arrow-side-left.driver-popover-arrow {
+  border-left-color: #ffffff;
+}
+
+.driver-popover.resto-driver-popover .driver-popover-arrow-side-right.driver-popover-arrow {
+  border-right-color: #ffffff;
+}
+
+.driver-popover.resto-driver-popover .driver-popover-arrow-side-top.driver-popover-arrow {
+  border-top-color: #ffffff;
+}
+
+.driver-popover.resto-driver-popover .driver-popover-arrow-side-bottom.driver-popover-arrow {
+  border-bottom-color: #ffffff;
+}

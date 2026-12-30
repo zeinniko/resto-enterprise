@@ -76,11 +76,41 @@ class User extends Authenticatable
     public const BACKOFFICE_ROLES = [
         self::ROLE_SUPER_ADMIN,
         self::ROLE_BRANCH_MANAGER,
-        self::ROLE_WAITER,
         self::ROLE_KITCHEN_STAFF,
         self::ROLE_INVENTORY_STAFF,
         self::ROLE_ACCOUNTANT,
         self::ROLE_HRD,
+    ];
+
+    /** Role yang boleh mengakses KDS Dapur */
+    public const KDS_ROLES = [
+        self::ROLE_SUPER_ADMIN,
+        self::ROLE_BRANCH_MANAGER,
+        self::ROLE_KITCHEN_STAFF,
+    ];
+
+    /** Peta izin modul per role (single source of truth untuk middleware & sidebar) */
+    public const MODULE_MAP = [
+        self::ROLE_SUPER_ADMIN => [
+            'dashboard', 'entitas', 'inventaris', 'produk', 'logistik', 'pos', 'keuangan', 'sdm', 'platforms',
+        ],
+        self::ROLE_BRANCH_MANAGER => [
+            'dashboard', 'produk', 'logistik', 'pos', 'keuangan', 'sdm', 'platforms',
+        ],
+        self::ROLE_KITCHEN_STAFF => [
+            'produk',
+        ],
+        self::ROLE_INVENTORY_STAFF => [
+            'logistik',
+        ],
+        self::ROLE_ACCOUNTANT => [
+            'keuangan',
+        ],
+        self::ROLE_HRD => [
+            'sdm',
+        ],
+        self::ROLE_CASHIER => [],
+        self::ROLE_WAITER => [],
     ];
 
     /** Role yang boleh mengubah status meja lewat quick-action scan QR */
@@ -172,12 +202,63 @@ class User extends Authenticatable
 
     public function canAccessDashboard(): bool
     {
+        return $this->hasRole([self::ROLE_SUPER_ADMIN, self::ROLE_BRANCH_MANAGER]);
+    }
+
+    public function canAccessWebBackoffice(): bool
+    {
         return $this->hasRole(self::BACKOFFICE_ROLES);
+    }
+
+    public function canAccessKds(): bool
+    {
+        return $this->hasRole(self::KDS_ROLES);
+    }
+
+    /**
+     * Daftar ID cabang yang boleh diakses user.
+     *
+     * @return list<int>
+     */
+    public function allowedBranchIds(): array
+    {
+        if ($this->isSuperAdmin()) {
+            return Branch::query()->pluck('id')->map(fn ($id) => (int) $id)->values()->all();
+        }
+
+        return $this->branches()->pluck('branches.id')->map(fn ($id) => (int) $id)->values()->all();
+    }
+
+    /**
+     * Daftar key modul yang boleh diakses role user ini.
+     *
+     * @return list<string>
+     */
+    public function allowedModules(): array
+    {
+        return self::MODULE_MAP[$this->normalizedRole()] ?? [];
+    }
+
+    public function canAccessModule(string $module): bool
+    {
+        return in_array($module, $this->allowedModules(), true);
+    }
+
+    public function defaultBackofficeRoute(): string
+    {
+        return match ($this->normalizedRole()) {
+            self::ROLE_SUPER_ADMIN, self::ROLE_BRANCH_MANAGER => 'dashboard',
+            self::ROLE_KITCHEN_STAFF   => 'menu-items.index',
+            self::ROLE_INVENTORY_STAFF => 'purchase-orders.index',
+            self::ROLE_ACCOUNTANT      => 'chart-of-accounts.index',
+            self::ROLE_HRD             => 'employees.index',
+            default                    => 'login',
+        };
     }
 
     public function homeRoute(): string
     {
-        return $this->isPosOnly() ? 'platforms.pos-app' : 'dashboard';
+        return $this->isPosOnly() ? 'platforms.pos-app' : $this->defaultBackofficeRoute();
     }
 
     public function isSupervisor(): bool

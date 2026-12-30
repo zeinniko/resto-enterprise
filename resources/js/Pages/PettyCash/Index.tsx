@@ -211,9 +211,10 @@ export default function PettyCashIndex({
     {
       header: 'Aksi',
       align: 'right',
-      cell: (r) =>
+      cell: (r, idx) =>
         !r.shift || r.shift.status !== 'CLOSED' ? (
           <button
+            data-tour={idx === 0 ? 'btn-delete' : undefined}
             onClick={() => handleDelete(r)}
             title="Hapus Transaksi"
             className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded transition-colors"
@@ -254,7 +255,7 @@ export default function PettyCashIndex({
       <Head title="Kas Kecil (Petty Cash)" />
 
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+      <div data-tour="page-header" className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
         <div>
           <h1 className="text-xl font-bold text-slate-900 tracking-tight">
             Kas Kecil (Petty Cash)

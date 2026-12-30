@@ -244,7 +244,7 @@ export default function StockBatchesIndex({
       <Head title="Batch Stok FEFO" />
 
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+      <div data-tour="page-header" className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
         <div>
           <h1 className="text-xl font-bold text-slate-900 tracking-tight">
             Batch Stok FEFO (First Expired, First Out)

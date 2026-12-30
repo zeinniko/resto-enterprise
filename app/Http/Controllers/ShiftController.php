@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Branch;
 use App\Models\Shift;
+use App\Support\BranchAccess;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -13,14 +14,14 @@ class ShiftController extends Controller
 {
     public function index(Request $request)
     {
+        $user = $request->user();
+        $branchIds = BranchAccess::resolveFilterBranchIds($request, 'branch_id');
+
         $query = Shift::with([
             'branch:id,name,code',
             'user:id,name',
-        ])->withCount('orders');
-
-        if ($request->filled('branch_id')) {
-            $query->where('branch_id',$request->branch_id);
-        }
+        ])->withCount('orders')
+          ->when($branchIds !== null, fn ($q) => $q->whereIn('branch_id', $branchIds));
 
         if ($request->filled('status')) {
             $query->where('status',$request->status);
@@ -42,6 +43,7 @@ class ShiftController extends Controller
         return Inertia::render('Shifts/Index', [
             'shifts'   => $shifts,
             'branches' => Branch::where('is_active', true)
+                ->when(!$user->isSuperAdmin(), fn ($q) => $q->whereIn('id', $user->allowedBranchIds()))
                 ->select('id', 'name', 'code')
                 ->orderBy('name')
                 ->get(),
@@ -58,6 +60,7 @@ class ShiftController extends Controller
         ]);
 
         $userId =$request->user()?->id ?? 1;
+        BranchAccess::assertBranchAllowed($request->user(), (int) $validated['branch_id']);
 
         // Pastikan tidak ada shift berstatus OPEN untuk kasir ini di cabang tersebut
         $activeShift = Shift::where('branch_id',$validated['branch_id'])

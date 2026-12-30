@@ -243,7 +243,7 @@ export default function StockMovementsIndex({
       <Head title="Pergerakan Stok Ledger" />
 
       {/* Header + Filter Rentang Tanggal */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 mb-6">
+      <div data-tour="page-header" className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 mb-6">
         <div>
           <h1 className="text-xl font-bold text-slate-900 tracking-tight">
             Pergerakan Stok (Audit Ledger)

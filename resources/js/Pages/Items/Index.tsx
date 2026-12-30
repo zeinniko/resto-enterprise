@@ -126,9 +126,10 @@ export default function ItemsIndex({
     {
       header: 'Aksi',
       align: 'right',
-      cell: (item) => (
-        <div className="flex items-center justify-end gap-1">
+      cell: (item, idx) => (
+        <div data-tour={idx === 0 ? 'row-actions' : undefined} className="flex items-center justify-end gap-1">
           <button
+            data-tour={idx === 0 ? 'btn-edit' : undefined}
             onClick={() => handleEdit(item)}
             className="p-1.5 text-slate-400 hover:text-indigo-600 rounded-lg hover:bg-slate-100 transition-colors"
             title="Edit"
@@ -136,6 +137,7 @@ export default function ItemsIndex({
             <Edit3 size={15} />
           </button>
           <button
+            data-tour={idx === 0 ? 'btn-delete' : undefined}
             onClick={() => handleDelete(item)}
             className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-slate-100 transition-colors"
             title="Hapus"
@@ -173,7 +175,7 @@ export default function ItemsIndex({
       <Head title="Master SKU Item Global" />
 
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+      <div data-tour="page-header" className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
         <div>
           <h1 className="text-xl font-bold text-slate-900 tracking-tight">Master SKU Item Global</h1>
           <p className="text-xs text-slate-500 mt-1">
@@ -181,6 +183,7 @@ export default function ItemsIndex({
           </p>
         </div>
         <button
+          data-tour="btn-add"
           onClick={handleCreateNew}
           className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-medium text-xs rounded-lg transition-colors shadow-sm shadow-indigo-200"
         >

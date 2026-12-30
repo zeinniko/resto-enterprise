@@ -282,9 +282,10 @@ export default function AccountsReceivableIndex({
     {
       header: 'Aksi',
       align: 'right',
-      cell: (ar) => (
-        <div className="inline-flex items-center justify-end gap-1.5">
+      cell: (ar, idx) => (
+        <div data-tour={idx === 0 ? 'row-actions' : undefined} className="inline-flex items-center justify-end gap-1.5">
           <button
+            data-tour={idx === 0 ? 'btn-view' : undefined}
             onClick={() => setViewingAr(ar)}
             title="Detail & Riwayat Pencairan"
             className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded transition-colors"
@@ -294,6 +295,7 @@ export default function AccountsReceivableIndex({
 
           {ar.status !== 'PAID' && (
             <button
+              data-tour={idx === 0 ? 'btn-approve' : undefined}
               onClick={() => handleOpenSettle(ar)}
               className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-[11px] font-semibold shadow-sm transition-colors"
             >
@@ -337,7 +339,7 @@ export default function AccountsReceivableIndex({
       <Head title="Piutang Aggregator (AR)" />
 
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+      <div data-tour="page-header" className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
         <div>
           <h1 className="text-xl font-bold text-slate-900 tracking-tight">
             Piutang Aggregator & EDC (Accounts Receivable)

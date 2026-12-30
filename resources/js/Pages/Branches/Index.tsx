@@ -109,9 +109,10 @@ export default function BranchesIndex({ branches, filters }: Props) {
     {
       header: 'Aksi',
       align: 'right',
-      cell: (b) => (
-        <div className="space-x-1">
+      cell: (b, idx) => (
+        <div data-tour={idx === 0 ? 'row-actions' : undefined} className="space-x-1">
           <button
+            data-tour={idx === 0 ? 'btn-edit' : undefined}
             onClick={() => handleOpenModal(b)}
             className="p-1.5 text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 rounded transition-colors"
             title="Edit"
@@ -119,6 +120,7 @@ export default function BranchesIndex({ branches, filters }: Props) {
             <Edit3 size={15} />
           </button>
           <button
+            data-tour={idx === 0 ? 'btn-delete' : undefined}
             onClick={() =>
               confirm(`Hapus cabang ${b.name}?`) &&
               router.delete(`/branches/${b.id}`, { preserveScroll: true })
@@ -157,7 +159,7 @@ export default function BranchesIndex({ branches, filters }: Props) {
     <DashboardLayout>
       <Head title="Daftar Cabang" />
 
-      <div className="flex justify-between items-center mb-6">
+      <div data-tour="page-header" className="flex justify-between items-center mb-6">
         <div>
           <h1 className="text-xl font-bold text-slate-900">Daftar Cabang (Entitas Outlets)</h1>
           <p className="text-xs text-slate-500 mt-1">
@@ -165,6 +167,7 @@ export default function BranchesIndex({ branches, filters }: Props) {
           </p>
         </div>
         <button
+          data-tour="btn-add"
           onClick={() => handleOpenModal(null)}
           className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium rounded-lg shadow-sm transition-colors"
         >
@@ -195,19 +198,18 @@ export default function BranchesIndex({ branches, filters }: Props) {
         processing={processing}
         submitLabel={editingBranch ? 'Simpan Perubahan' : 'Simpan Cabang'}
       >
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1">Kode Cabang *</label>
-            <input
-              type="text"
-              value={data.code}
-              onChange={(e) => setData('code', e.target.value.toUpperCase())}
-              placeholder="Masukkan kode unik cabang"
-              className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg font-mono uppercase focus:outline-none focus:border-indigo-500"
-              required
-            />
-            {errors.code && <p className="text-[10px] text-rose-600 mt-1">{errors.code}</p>}
-          </div>
+        <div className={editingBranch ? 'grid grid-cols-2 gap-3' : ''}>
+          {editingBranch && (
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Kode Cabang *</label>
+              <input
+                type="text"
+                value={data.code}
+                disabled
+                className="w-full px-3 py-2 text-xs border border-slate-200 bg-slate-100 text-slate-500 rounded-lg font-mono uppercase cursor-not-allowed"
+              />
+            </div>
+          )}
 
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">Tipe Entitas *</label>

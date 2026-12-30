@@ -193,8 +193,9 @@ export default function JournalsIndex({
       header: 'No. Jurnal',
       accessorKey: 'journal_number',
       sortable: true,
-      cell: (j) => (
+      cell: (j, idx) => (
         <button
+          data-tour={idx === 0 ? 'btn-view' : undefined}
           onClick={() => setViewingJournal(j)}
           className="font-mono font-bold text-indigo-600 hover:underline text-left"
         >
@@ -252,8 +253,9 @@ export default function JournalsIndex({
     {
       header: 'Aksi',
       align: 'right',
-      cell: (j) => (
+      cell: (j, idx) => (
         <button
+          data-tour={idx === 0 ? 'btn-view' : undefined}
           onClick={() => setViewingJournal(j)}
           title="Lihat Ayat Jurnal"
           className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded transition-colors"
@@ -282,7 +284,7 @@ export default function JournalsIndex({
       <Head title="Jurnal Umum (General Journal)" />
 
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+      <div data-tour="page-header" className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
         <div>
           <h1 className="text-xl font-bold text-slate-900 tracking-tight">
             Jurnal Umum (General Journal)
@@ -293,6 +295,7 @@ export default function JournalsIndex({
           </p>
         </div>
         <button
+          data-tour="btn-add"
           onClick={openCreateModal}
           className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium rounded-lg shadow-sm shadow-indigo-200 transition-colors"
         >

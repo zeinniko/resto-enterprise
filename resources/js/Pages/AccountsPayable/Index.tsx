@@ -242,9 +242,10 @@ export default function AccountsPayableIndex({
     {
       header: 'Aksi',
       align: 'right',
-      cell: (ap) => (
-        <div className="inline-flex items-center justify-end gap-1.5">
+      cell: (ap, idx) => (
+        <div data-tour={idx === 0 ? 'row-actions' : undefined} className="inline-flex items-center justify-end gap-1.5">
           <button
+            data-tour={idx === 0 ? 'btn-view' : undefined}
             onClick={() => setViewingAp(ap)}
             title="Detail & Riwayat Pembayaran"
             className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded transition-colors"
@@ -254,6 +255,7 @@ export default function AccountsPayableIndex({
 
           {ap.status !== 'PAID' && (
             <button
+              data-tour={idx === 0 ? 'btn-approve' : undefined}
               onClick={() => handleOpenPay(ap)}
               className="inline-flex items-center gap-1 px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded text-[11px] font-semibold shadow-sm transition-colors"
             >
@@ -297,7 +299,7 @@ export default function AccountsPayableIndex({
       <Head title="Hutang Supplier (AP)" />
 
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+      <div data-tour="page-header" className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
         <div>
           <h1 className="text-xl font-bold text-slate-900 tracking-tight">
             Hutang Supplier (Accounts Payable)

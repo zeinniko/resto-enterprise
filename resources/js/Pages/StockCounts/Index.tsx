@@ -295,9 +295,10 @@ export default function StockCountsIndex({
     {
       header: 'Aksi',
       align: 'right',
-      cell: (so) => (
-        <div className="inline-flex items-center justify-end gap-1.5">
+      cell: (so, idx) => (
+        <div data-tour={idx === 0 ? 'row-actions' : undefined} className="inline-flex items-center justify-end gap-1.5">
           <button
+            data-tour={idx === 0 ? 'btn-view' : undefined}
             onClick={() => setViewingSC(so)}
             title="Lihat Detail Selisih"
             className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded transition-colors"
@@ -308,12 +309,14 @@ export default function StockCountsIndex({
           {['DRAFT', 'SUBMITTED'].includes(so.status) && (
             <>
               <button
+                data-tour={idx === 0 ? 'btn-approve' : undefined}
                 onClick={() => handleApprove(so)}
                 className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded text-[11px] font-semibold inline-flex items-center gap-1 shadow-sm transition-colors"
               >
                 <CheckCircle2 size={12} /> Setujui
               </button>
               <button
+                data-tour={idx === 0 ? 'btn-delete' : undefined}
                 onClick={() => handleDelete(so)}
                 title="Hapus Draft"
                 className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded transition-colors"
@@ -354,7 +357,7 @@ export default function StockCountsIndex({
       <Head title="Stock Opname" />
 
       {/* Header Section */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+      <div data-tour="page-header" className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
         <div>
           <h1 className="text-xl font-bold text-slate-900 tracking-tight">
             Stock Opname (Audit Fisik)

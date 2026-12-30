@@ -8,6 +8,7 @@ use App\Models\Order;
 use App\Models\SalesMode;
 use App\Models\Shift;
 use App\Models\Table;
+use App\Support\BranchAccess;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -17,6 +18,9 @@ class OrderController extends Controller
 {
     public function index(Request $request)
     {
+        $user = $request->user();
+        $branchIds = BranchAccess::resolveFilterBranchIds($request, 'branch_id');
+
         $hasMenuSelling = Schema::hasColumn('menu_items', 'selling_price');$hasMenuSku     = Schema::hasColumn('menu_items', 'sku');
 
         $menuCols = ['id', 'name'];
@@ -42,7 +46,8 @@ class OrderController extends Controller
             $relations[] = 'payments';
         }
 
-        $query = Order::with($relations);
+        $query = Order::with($relations)
+            ->when($branchIds !== null, fn ($q) => $q->whereIn('branch_id', $branchIds));
 
         if ($request->filled('search')) {
             $search =$request->search;
@@ -71,6 +76,7 @@ class OrderController extends Controller
             : collect([]);
 
         $tables = Table::with('floor:id,branch_id,name')
+            ->when($branchIds !== null, fn ($q) => $q->whereHas('floor', fn ($f) => $f->whereIn('branch_id', $branchIds)))
             ->select('id', 'floor_id', 'number', 'capacity', 'status')
             ->orderBy('number')
             ->get();
@@ -86,6 +92,7 @@ class OrderController extends Controller
             ->get();
 
         $openShiftBranchIds = Shift::where('status', 'OPEN')
+            ->when($branchIds !== null, fn ($q) => $q->whereIn('branch_id', $branchIds))
             ->pluck('branch_id')
             ->unique()
             ->values();

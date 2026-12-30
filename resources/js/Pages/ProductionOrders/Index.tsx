@@ -332,9 +332,10 @@ export default function ProductionOrdersIndex({
     {
       header: 'Aksi',
       align: 'right',
-      cell: (po) => (
-        <div className="inline-flex items-center justify-end gap-1">
+      cell: (po, idx) => (
+        <div data-tour={idx === 0 ? 'row-actions' : undefined} className="inline-flex items-center justify-end gap-1">
           <button
+            data-tour={idx === 0 ? 'btn-view' : undefined}
             onClick={() => setViewingPO(po)}
             title="Detail BOM & Bahan"
             className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded transition-colors"
@@ -344,6 +345,7 @@ export default function ProductionOrdersIndex({
 
           {po.status === 'PLANNED' && (
             <button
+              data-tour={idx === 0 ? 'btn-approve' : undefined}
               onClick={() => handleStart(po)}
               className="inline-flex items-center gap-1 px-2 py-1 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 rounded text-[11px] font-semibold transition-colors"
             >
@@ -354,12 +356,14 @@ export default function ProductionOrdersIndex({
           {['PLANNED', 'IN_PROGRESS'].includes(po.status) && (
             <>
               <button
+                data-tour={idx === 0 ? 'btn-approve' : undefined}
                 onClick={() => openCompleteModal(po)}
                 className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded text-[11px] font-semibold transition-colors"
               >
                 <CheckCircle2 size={12} /> Selesai
               </button>
               <button
+                data-tour={idx === 0 ? 'btn-delete' : undefined}
                 onClick={() => handleCancel(po)}
                 title="Batalkan Produksi"
                 className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded transition-colors"
@@ -371,6 +375,7 @@ export default function ProductionOrdersIndex({
 
           {['PLANNED', 'CANCELLED'].includes(po.status) && (
             <button
+              data-tour={idx === 0 ? 'btn-delete' : undefined}
               onClick={() => handleDelete(po)}
               title="Hapus"
               className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded transition-colors"
@@ -411,7 +416,7 @@ export default function ProductionOrdersIndex({
       <Head title="Produksi Central Kitchen" />
 
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+      <div data-tour="page-header" className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
         <div>
           <h1 className="text-xl font-bold text-slate-900 tracking-tight">
             Produksi Central Kitchen

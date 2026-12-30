@@ -3,16 +3,117 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\User;
 use App\Services\ReceiptService;
+use App\Support\BranchAccess;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Str;
 
 class KdsController extends Controller
 {
     private const ACTIVE_ORDER_STATUSES = ['IN_KITCHEN', 'SERVED', 'PAID'];
+
+    /**
+     * Login khusus terminal KDS Dapur (SUPER_ADMIN, BRANCH_MANAGER, KITCHEN_STAFF).
+     * TIDAK melonggarkan POST /api/pos/pin-login.
+     */
+    public function login(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'login'    => 'required|string|max:120',
+            'password' => 'nullable|string|max:120',
+            'pin'      => 'nullable|string|max:20',
+        ]);
+
+        if (empty($validated['password']) && empty($validated['pin'])) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Password atau PIN wajib diisi.',
+            ], 422);
+        }
+
+        $throttleKey = 'kds-login:' . Str::lower($validated['login']) . '|' . $request->ip();
+        if (RateLimiter::tooManyAttempts($throttleKey, 8)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Terlalu banyak percobaan login. Silakan coba lagi beberapa saat.',
+            ], 429);
+        }
+
+        $user = User::query()
+            ->where('email', $validated['login'])
+            ->orWhere('username', $validated['login'])
+            ->first();
+
+        $credentialOk = false;
+        if ($user) {
+            if (!empty($validated['password']) && $user->password && Hash::check($validated['password'], $user->password)) {
+                $credentialOk = true;
+            } elseif (!empty($validated['pin']) && $user->pin && Hash::check($validated['pin'], $user->pin)) {
+                $credentialOk = true;
+            }
+        }
+
+        if (!$user || !$credentialOk) {
+            RateLimiter::hit($throttleKey, 60);
+            return response()->json([
+                'success' => false,
+                'message' => 'Kredensial KDS tidak valid.',
+            ], 401);
+        }
+
+        RateLimiter::clear($throttleKey);
+
+        if (!$user->is_active) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Akun Anda sedang nonaktif.',
+            ], 403);
+        }
+
+        if (!$user->canAccessKds()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Role Anda tidak memiliki akses ke KDS.',
+            ], 403);
+        }
+
+        $allowedBranchIds = $user->allowedBranchIds();
+        if (!$user->isSuperAdmin() && empty($allowedBranchIds)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Akun Anda belum memiliki akses cabang untuk KDS.',
+            ], 403);
+        }
+
+        $token = $user->createToken('kds-terminal')->plainTextToken;
+        $branches = DB::table('branches')
+            ->whereIn('id', $allowedBranchIds)
+            ->select('id', 'code', 'name')
+            ->orderBy('name')
+            ->get();
+
+        return $this->noCacheJson([
+            'success' => true,
+            'data' => [
+                'token' => $token,
+                'user' => [
+                    'id' => $user->id,
+                    'name' => $user->name,
+                    'username' => $user->username,
+                    'role' => $user->role,
+                    'is_super_admin' => $user->isSuperAdmin(),
+                ],
+                'branches' => $branches,
+            ],
+        ]);
+    }
 
     /**
      * Inisialisasi Layar KDS Dapur (Cabang & Daftar Station Dapur/Bar)
@@ -137,7 +238,13 @@ class KdsController extends Controller
         $itemsQuery = DB::table('order_items')
             ->join('menu_items', 'order_items.menu_item_id', '=', 'menu_items.id')
             ->whereIn('order_items.order_id', $orderIds)
-            ->where('order_items.kitchen_status', '!=', 'VOID');
+            ->whereNotIn('order_items.kitchen_status', ['VOID', 'VOIDED']);
+
+        if (Schema::hasColumn('order_items', 'is_voided')) {
+            $itemsQuery->where(function ($q) {
+                $q->where('order_items.is_voided', false)->orWhereNull('order_items.is_voided');
+            });
+        }
 
         if ($hasStationOnCategory) {
             $itemsQuery->leftJoin('categories', 'menu_items.category_id', '=', 'categories.id');
@@ -259,14 +366,22 @@ class KdsController extends Controller
                 ], 404);
             }
 
-            if ($item->kitchen_status === 'VOID') {
+            if (in_array($item->kitchen_status, ['VOID', 'VOIDED'], true) || (!empty($item->is_voided))) {
                 return response()->json([
                     'success' => false,
                     'message' => 'Item sudah dibatalkan (VOID) dan tidak bisa diproses.',
                 ], 422);
             }
 
-            $orderStatus = DB::table('orders')->where('id', $item->order_id)->value('status');
+            $orderRow = DB::table('orders')->where('id', $item->order_id)->first();
+            if (!$orderRow) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Pesanan tidak ditemukan.',
+                ], 404);
+            }
+            BranchAccess::assertBranchAllowed(request()->user(), (int) $orderRow->branch_id);
+            $orderStatus = $orderRow->status;
             if (!in_array($orderStatus, self::ACTIVE_ORDER_STATUSES, true)) {
                 return response()->json([
                     'success' => false,
@@ -308,6 +423,7 @@ class KdsController extends Controller
                     'message' => 'Order tidak ditemukan.',
                 ], 404);
             }
+            BranchAccess::assertBranchAllowed(request()->user(), (int) $orderRow->branch_id);
 
             if (!in_array($orderRow->status, self::ACTIVE_ORDER_STATUSES, true)) {
                 return response()->json([
@@ -386,7 +502,15 @@ class KdsController extends Controller
                 ], 422);
             }
 
-            $orderStatus = DB::table('orders')->where('id', $item->order_id)->value('status');
+            $orderRow = DB::table('orders')->where('id', $item->order_id)->first();
+            if (!$orderRow) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Pesanan tidak ditemukan.',
+                ], 404);
+            }
+            BranchAccess::assertBranchAllowed(request()->user(), (int) $orderRow->branch_id);
+            $orderStatus = $orderRow->status;
             if (!in_array($orderStatus, self::ACTIVE_ORDER_STATUSES, true)) {
                 return response()->json([
                     'success' => false,
@@ -421,6 +545,15 @@ class KdsController extends Controller
      */
     public function kitchenTicket(Request $request, int $order, ReceiptService $receiptService): JsonResponse
     {
+        $orderRow = DB::table('orders')->where('id', $order)->first();
+        if (!$orderRow) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Order tidak ditemukan.',
+            ], 404);
+        }
+        BranchAccess::assertBranchAllowed($request->user(), (int) $orderRow->branch_id);
+
         $stationId = $request->query('station_id') && is_numeric($request->query('station_id'))
             ? (int) $request->query('station_id')
             : null;
@@ -447,19 +580,31 @@ class KdsController extends Controller
      */
     private function syncOrderKitchenCompletion(int $orderId): void
     {
-        $totalActiveItems = DB::table('order_items')
+        $hasIsVoided = Schema::hasColumn('order_items', 'is_voided');
+
+        $totalActiveItemsQuery = DB::table('order_items')
             ->where('order_id', $orderId)
-            ->where('kitchen_status', '!=', 'VOID')
-            ->count();
+            ->whereNotIn('kitchen_status', ['VOID', 'VOIDED']);
+        if ($hasIsVoided) {
+            $totalActiveItemsQuery->where(function ($q) {
+                $q->where('is_voided', false)->orWhereNull('is_voided');
+            });
+        }
+        $totalActiveItems = $totalActiveItemsQuery->count();
 
         if ($totalActiveItems === 0) {
             return;
         }
 
-        $remainingUnserved = DB::table('order_items')
+        $remainingUnservedQuery = DB::table('order_items')
             ->where('order_id', $orderId)
-            ->whereNotIn('kitchen_status', ['SERVED', 'VOID'])
-            ->count();
+            ->whereNotIn('kitchen_status', ['SERVED', 'VOID', 'VOIDED']);
+        if ($hasIsVoided) {
+            $remainingUnservedQuery->where(function ($q) {
+                $q->where('is_voided', false)->orWhereNull('is_voided');
+            });
+        }
+        $remainingUnserved = $remainingUnservedQuery->count();
 
         if ($remainingUnserved === 0) {
             DB::table('orders')
@@ -474,11 +619,14 @@ class KdsController extends Controller
 
     private function resolveBranchId(Request $request): ?int
     {
-        $raw = $request->query('branch_id');
-        if (is_numeric($raw) && (int) $raw > 0) {
-            return (int) $raw;
+        $user = $request->user();
+        $allowed = BranchAccess::resolveFilterBranchIds($request, 'branch_id');
+
+        if ($allowed !== null) {
+            return $allowed[0] ?? null;
         }
 
+        // SUPER_ADMIN tanpa filter branch_id: gunakan cabang aktif pertama
         $query = DB::table('branches');
         if (Schema::hasColumn('branches', 'is_active')) {
             $query->where('is_active', true);

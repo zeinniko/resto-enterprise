@@ -1,0 +1,1 @@
+import{c as e}from"./createLucideIcon-v7htYMXC.js";const c={name:"minus",size:24,node:[["path",{d:"M5 12h14",key:"1ays0h"}]]};c.node;const o=e(c);const a={name:"search",size:24,node:[["path",{d:"m21 21-4.34-4.34",key:"14j7rj"}],["circle",{cx:"11",cy:"11",r:"8",key:"4ej97u"}]]};a.node;const s=e(a);export{o as M,s as S};

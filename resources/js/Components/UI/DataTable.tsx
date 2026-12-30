@@ -20,7 +20,7 @@ export interface ColumnDef<T> {
   accessorKey?: keyof T;
   sortable?: boolean;
   align?: 'left' | 'center' | 'right';
-  cell?: (item: T) => React.ReactNode;
+  cell?: (item: T, index: number) => React.ReactNode;
 }
 
 export interface FilterOption {
@@ -176,9 +176,9 @@ export default function DataTable<T extends { id: number | string }>({
   return (
     <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
       {/* Toolbar: Search, Filters & Custom Actions */}
-      <div className="p-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-50/50">
+      <div data-tour="page-toolbar" className="p-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-50/50">
         <div className="flex flex-wrap items-center gap-2.5 flex-1">
-          <div className="relative w-full sm:w-64">
+          <div data-tour="page-search" className="relative w-full sm:w-64">
             <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
             <input
               type="text"
@@ -217,11 +217,11 @@ export default function DataTable<T extends { id: number | string }>({
           )}
         </div>
 
-        {actions && <div className="flex items-center gap-2">{actions}</div>}
+        {actions && <div data-tour="page-actions" className="flex items-center gap-2">{actions}</div>}
       </div>
 
       {/* Table Wrapper */}
-      <div className="overflow-x-auto">
+      <div data-tour="page-table" className="overflow-x-auto">
         <table className="w-full text-left border-collapse text-xs">
           <thead>
             <tr className="bg-slate-50 border-b border-slate-200 font-bold text-slate-500 uppercase tracking-wider">
@@ -316,7 +316,7 @@ export default function DataTable<T extends { id: number | string }>({
                 </td>
               </tr>
             ) : (
-              data.map((row) => (
+              data.map((row, rowIdx) => (
                 <tr key={row.id} className="hover:bg-slate-50/80 transition-colors">
                   {columns.map((col, idx) => {
                     const alignClass =
@@ -324,7 +324,7 @@ export default function DataTable<T extends { id: number | string }>({
                     return (
                       <td key={idx} className={`py-3 px-4 ${alignClass}`}>
                         {col.cell
-                          ? col.cell(row)
+                          ? col.cell(row, rowIdx)
                           : col.accessorKey
                           ? String(row[col.accessorKey] ?? '-')
                           : null}

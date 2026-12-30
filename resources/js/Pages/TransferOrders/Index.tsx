@@ -334,9 +334,10 @@ export default function TransferOrdersIndex({
     {
       header: 'Aksi',
       align: 'right',
-      cell: (to) => (
-        <div className="inline-flex items-center justify-end gap-1">
+      cell: (to, idx) => (
+        <div data-tour={idx === 0 ? 'row-actions' : undefined} className="inline-flex items-center justify-end gap-1">
           <button
+            data-tour={idx === 0 ? 'btn-view' : undefined}
             onClick={() => setViewingTO(to)}
             title="Detail Transfer"
             className="p-1.5 text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 rounded transition-colors"
@@ -347,6 +348,7 @@ export default function TransferOrdersIndex({
           {['DRAFT', 'REQUESTED'].includes(to.status) && (
             <>
               <button
+                data-tour={idx === 0 ? 'btn-edit' : undefined}
                 onClick={() => openEditModal(to)}
                 title="Edit TO"
                 className="p-1.5 text-slate-500 hover:text-amber-600 hover:bg-amber-50 rounded transition-colors"
@@ -354,12 +356,14 @@ export default function TransferOrdersIndex({
                 <Pencil size={14} />
               </button>
               <button
+                data-tour={idx === 0 ? 'btn-approve' : undefined}
                 onClick={() => handleShip(to)}
                 className="inline-flex items-center gap-1 px-2.5 py-1 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 rounded text-[11px] font-semibold transition-colors"
               >
                 <Send size={11} /> Kirim
               </button>
               <button
+                data-tour={idx === 0 ? 'btn-delete' : undefined}
                 onClick={() => handleCancel(to)}
                 title="Batalkan TO"
                 className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded transition-colors"
@@ -371,6 +375,7 @@ export default function TransferOrdersIndex({
 
           {to.status === 'IN_TRANSIT' && (
             <button
+              data-tour={idx === 0 ? 'btn-approve' : undefined}
               onClick={() => openReceiveModal(to)}
               className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded text-[11px] font-semibold transition-colors"
             >
@@ -380,6 +385,7 @@ export default function TransferOrdersIndex({
 
           {['DRAFT', 'CANCELLED'].includes(to.status) && (
             <button
+              data-tour={idx === 0 ? 'btn-delete' : undefined}
               onClick={() => handleDelete(to)}
               title="Hapus TO"
               className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded transition-colors"

@@ -10,6 +10,7 @@ use App\Models\StockBatch;
 use App\Models\StockMovement;
 use App\Models\StorageLocation;
 use App\Models\Unit;
+use App\Support\BranchAccess;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -19,6 +20,9 @@ class ProductionOrderController extends Controller
 {
     public function index(Request $request)
     {
+        $user = $request->user();
+        $branchIds = BranchAccess::resolveFilterBranchIds($request, 'branch_id');
+
         $query = ProductionOrder::with([
             'branch:id,name,code',
             'recipe:id,menu_item_id,yield_qty',
@@ -29,7 +33,7 @@ class ProductionOrderController extends Controller
             'creator:id,name',
             'items.item:id,name,sku',
             'items.unit:id,name,symbol',
-        ]);
+        ])->when($branchIds !== null, fn ($q) => $q->whereIn('branch_id', $branchIds));
 
         if ($request->filled('search')) {
             $search =$request->search;
@@ -47,6 +51,7 @@ class ProductionOrderController extends Controller
 
         $ckBranches = Branch::where('is_active', true)
             ->whereIn('type', ['HQ', 'CENTRAL_KITCHEN'])
+            ->when(!$user->isSuperAdmin(), fn ($q) => $q->whereIn('id', $user->allowedBranchIds()))
             ->select('id', 'name', 'code')
             ->orderBy('name')
             ->get();
@@ -66,6 +71,7 @@ class ProductionOrderController extends Controller
             ->get();
 
         $storageLocations = StorageLocation::where('is_active', true)
+            ->when($branchIds !== null, fn ($q) => $q->whereIn('branch_id', $branchIds))
             ->select('id', 'branch_id', 'name')
             ->orderBy('name')
             ->get();

@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\Branch;
 use App\Models\Station;
+use App\Support\BranchAccess;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 
@@ -11,14 +12,21 @@ class StationController extends Controller
 {
     public function index(Request $request)
     {
-        $query = Station::with('branch');
+        $user = $request->user();
+        $branchIds = BranchAccess::resolveFilterBranchIds($request, 'branch_id');
+
+        $query = Station::with('branch')
+            ->when($branchIds !== null, fn ($q) => $q->whereIn('branch_id', $branchIds));
 
         if ($request->search) {
             $query->where('name', 'like', "%{$request->search}%");
         }
 
         $stations = $query->latest()->paginate(10)->withQueryString();
-        $branches = Branch::where('is_active', true)->select('id', 'name', 'code')->get();
+        $branches = Branch::where('is_active', true)
+            ->when(!$user->isSuperAdmin(), fn ($q) => $q->whereIn('id', $user->allowedBranchIds()))
+            ->select('id', 'name', 'code')
+            ->get();
 
         return Inertia::render('Stations/Index', [
             'stations' => $stations,
@@ -36,6 +44,7 @@ class StationController extends Controller
             'is_active' => 'required|boolean',
         ]);
 
+        BranchAccess::assertBranchAllowed($request->user(), (int) $validated['branch_id']);
         Station::create($validated);
 
         return redirect()->back()->with('success', 'Station Dapur berhasil ditambahkan.');
@@ -43,6 +52,7 @@ class StationController extends Controller
 
     public function update(Request $request, Station $station)
     {
+        BranchAccess::assertBranchAllowed($request->user(), (int) $station->branch_id);
         $validated = $request->validate([
             'branch_id' => 'required|exists:branches,id',
             'name' => 'required|string|max:100',
@@ -50,6 +60,7 @@ class StationController extends Controller
             'is_active' => 'required|boolean',
         ]);
 
+        BranchAccess::assertBranchAllowed($request->user(), (int) $validated['branch_id']);
         $station->update($validated);
 
         return redirect()->back()->with('success', 'Station Dapur berhasil diperbarui.');
@@ -57,6 +68,7 @@ class StationController extends Controller
 
     public function destroy(Station $station)
     {
+        BranchAccess::assertBranchAllowed(request()->user(), (int) $station->branch_id);
         $station->delete();
 
         return redirect()->back()->with('success', 'Station Dapur berhasil dihapus.');
